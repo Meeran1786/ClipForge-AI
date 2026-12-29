@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import copy
 import logging
+import shutil
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import Settings
@@ -29,6 +30,13 @@ log = logging.getLogger("clipforge.jobs")
 RETRY_DELAY_SECONDS = 1.0
 PUBLISH_INTERVAL = 0.2
 DB_WRITE_INTERVAL = 1.0
+# A paused job keeps its project busy (its stage results are kept), so it counts as active.
+ACTIVE_JOB = ("queued", "running", "paused")
+# Jobs that read or write video: not started while the data drive is nearly full.
+HEAVY_KINDS = {"ingest_local", "ingest_url", "analyze", "detect", "cut", "caption", "remix", "reframe", "final",
+               "agent_edit"}
+MIN_FREE_GB = 3.0
+PRIORITY_RANGE = (-10, 10)
 
 
 class JobCancelled(Exception):
@@ -111,6 +119,7 @@ def job_to_dict(job: Job) -> dict[str, Any]:
         "status": job.status,
         "project_id": job.project_id,
         "progress": round(job.progress or 0.0, 4),
+        "priority": job.priority or 0,
         "error": job.error,
         "params": dict(job.params or {}),
         "created_at": iso(job.created_at),
@@ -127,6 +136,17 @@ def job_to_dict(job: Job) -> dict[str, Any]:
             for st in sorted(job.stages, key=lambda s: s.position)
         ],
     }
+
+
+def claim_order():
+    """The order the worker takes queued jobs in: higher priority first, then oldest."""
+    return (func.coalesce(Job.priority, 0).desc(), Job.created_at, Job.id)
+
+
+def queue_positions(s: Session) -> dict[int, int]:
+    """Job id → its place in the queue (1 = next), for queued jobs only."""
+    ids = s.scalars(select(Job.id).where(Job.status == "queued").order_by(*claim_order())).all()
+    return {jid: n for n, jid in enumerate(ids, start=1)}
 
 
 def _overall(stages: list[dict[str, Any]]) -> float:
@@ -157,6 +177,8 @@ class JobWorker:
         self.bus = bus
         self.pipelines = pipelines
         self._cancel: set[int] = set()
+        self._pause: set[int] = set()
+        self.free_bytes: Callable[[], int] = lambda: shutil.disk_usage(settings.data_dir).free
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -231,6 +253,63 @@ class JobWorker:
         self.bus.publish({"type": "job", "job": data})
         return data
 
+    def pause(self, job_id: int) -> dict[str, Any] | None:
+        """A queued job waits until resumed; a running one stops at the end of its current stage and
+        keeps every finished stage, so it continues from there."""
+        with self.session() as s:
+            job = s.get(Job, job_id)
+            if job is None:
+                return None
+            if job.status == "queued":
+                job.status = "paused"
+                s.commit()
+            elif job.status == "running":
+                self._pause.add(job_id)
+            data = job_to_dict(job)
+        if job_id in self._pause:
+            data["pausing"] = True
+        self.bus.publish({"type": "job", "job": data})
+        return data
+
+    def resume(self, job_id: int) -> dict[str, Any] | None:
+        self._pause.discard(job_id)
+        with self.session() as s:
+            job = s.get(Job, job_id)
+            if job is None:
+                return None
+            if job.status == "paused":
+                job.status = "queued"
+                s.commit()
+            data = job_to_dict(job)
+        self.bus.publish({"type": "job", "job": data})
+        self._wake.set()
+        return data
+
+    def set_priority(self, job_id: int, priority: int) -> dict[str, Any] | None:
+        lo, hi = PRIORITY_RANGE
+        with self.session() as s:
+            job = s.get(Job, job_id)
+            if job is None:
+                return None
+            job.priority = max(lo, min(hi, int(priority)))
+            s.commit()
+            data = job_to_dict(job)
+        self.bus.publish({"type": "job", "job": data})
+        return data
+
+    def resource_blocker(self, kind: str) -> str | None:
+        """Why a heavy job must not start now, or None."""
+        if kind not in HEAVY_KINDS:
+            return None
+        try:
+            free = self.free_bytes() / 1024**3
+        except OSError:
+            return None
+        if free < MIN_FREE_GB:
+            return (f"Only {free:.1f} GB is free on the data drive; at least {MIN_FREE_GB:.0f} GB is needed to "
+                    "start this. Free some space, then press Retry.")
+        return None
+
     def retry(self, job_id: int) -> dict[str, Any] | None:
         with self.session() as s:
             job = s.get(Job, job_id)
@@ -280,7 +359,7 @@ class JobWorker:
     def _claim(self) -> int | None:
         with self.session() as s:
             job = s.scalars(
-                select(Job).where(Job.status == "queued").order_by(Job.created_at, Job.id).limit(1)
+                select(Job).where(Job.status == "queued").order_by(*claim_order()).limit(1)
             ).first()
             if job is None:
                 return None
@@ -303,10 +382,19 @@ class JobWorker:
             self._finish_job(job_id, "failed", f"Unknown job kind: {kind}")
             return
         defs = {d.name: d for d in pipeline.stages}
+        if not results:
+            blocker = self.resource_blocker(kind)
+            if blocker:
+                self._finish_job(job_id, "failed", blocker)
+                return
 
         for name in order:
             if name in results:
                 continue  # finished before an earlier interruption
+            if job_id in self._pause:
+                self._pause.discard(job_id)
+                self._set_paused(job_id, name)
+                return
             stage_def = defs.get(name)
             if stage_def is None:
                 self._finish_job(job_id, "failed", f"Unknown stage: {name}")
@@ -444,6 +532,23 @@ class JobWorker:
                             st.message = message
                 job.progress = _overall(job_to_dict(job)["stages"])
                 s.commit()
+
+    def _set_paused(self, job_id: int, next_stage: str) -> None:
+        with self.session() as s:
+            job = s.get(Job, job_id)
+            if job is None:
+                return
+            job.status = "paused"
+            for st in job.stages:
+                if st.name == next_stage:
+                    st.message = "Paused here; press Resume to continue"
+            s.commit()
+            data = job_to_dict(job)
+            project_id = job.project_id
+        log.info("Job %d paused before stage %s", job_id, next_stage)
+        self.bus.publish({"type": "job", "job": data})
+        if project_id is not None:
+            self.bus.publish({"type": "project", "id": project_id})
 
     def _requeue(self, job_id: int, stage_name: str) -> None:
         with self.session() as s:

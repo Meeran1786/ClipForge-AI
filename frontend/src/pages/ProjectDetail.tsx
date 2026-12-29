@@ -29,6 +29,8 @@ function RightsSection({ project }: { project: Project }) {
         rights_status: v.status,
         creator: v.status === 'own' ? undefined : v.creator.trim() || undefined,
         rights_note: v.status === 'own' ? undefined : v.note.trim() || undefined,
+        rights_expires: v.status === 'own' ? null : v.expires || null,
+        rights_restrictions: v.status === 'own' ? undefined : v.restrictions?.trim() || undefined,
       }),
     onSuccess: (updated) => {
       qc.setQueryData(['project', project.id], updated)
@@ -40,7 +42,8 @@ function RightsSection({ project }: { project: Project }) {
 
   const startEdit = () => {
     save.reset()
-    setDraft({ status: project.rights_status, creator: project.creator ?? '', note: project.rights_note ?? '' })
+    setDraft({ status: project.rights_status, creator: project.creator ?? '', note: project.rights_note ?? '',
+      expires: project.rights_expires ?? '', restrictions: project.rights_restrictions ?? '' })
   }
 
   return (
@@ -81,6 +84,10 @@ function RightsSection({ project }: { project: Project }) {
               {project.creator ?? (project.rights_status === 'own' ? 'Not needed' : 'No creator named')}
             </Fact>
             {project.rights_note && <Fact label="Permission">{project.rights_note}</Fact>}
+            {project.rights_expires && <Fact label="Valid until">{project.rights_expires}</Fact>}
+            {project.rights_restrictions && <Fact label="Conditions">{project.rights_restrictions}</Fact>}
+            {project.publish_status === 'expired' && <Fact label="Publishing">Refused: the permission has expired</Fact>}
+            {project.publish_status === 'invalid' && <Fact label="Publishing">Refused: name the creator and the evidence</Fact>}
           </dl>
           {project.rights_status === 'unverified' && (
             <p className="mt-3 text-xs leading-relaxed text-soft">
@@ -278,7 +285,7 @@ export default function ProjectDetail() {
   const m = p.media
   const meta = p.source_meta
   const latestJob = jobs.data?.[0]
-  const jobActive = latestJob?.status === 'running' || latestJob?.status === 'queued'
+  const jobActive = latestJob?.status === 'running' || latestJob?.status === 'queued' || latestJob?.status === 'paused'
   const isLink = p.source_kind !== 'local'
   const canAttach = isLink && !jobActive && (p.status === 'needs_rights' || p.status === 'failed')
 

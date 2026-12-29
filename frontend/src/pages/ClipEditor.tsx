@@ -1,11 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { api, LAYOUT_LABEL, type CaptionStyle, type Clip, type Layout, type Project } from '../api'
+import { api, LAYOUT_LABEL, type CaptionStyle, type Clip, type ClipPeople, type Layout, type Project } from '../api'
 import { CaptionStyleForm } from '../components/CaptionStyleForm'
 import { QualityList, ScoreBadge } from '../components/Quality'
+import { HooksPanel } from '../components/HooksPanel'
 import { StoryPanel } from '../components/StoryPanel'
-import { CATEGORY_LABEL, duration as clock } from '../format'
+import { TitlePanel } from '../components/TitlePanel'
+import { ThumbnailPanel } from '../components/ThumbnailPanel'
+import { CaptionWords } from '../components/CaptionWords'
+import { ClipEditPanel } from '../components/ClipEditPanel'
+import { CATEGORY_LABEL, clipName, duration as clock } from '../format'
 import { Badge, Empty, ErrorNote, JobPanel, PageHeader, Section, Spinner } from '../ui'
 
 const CHECK_LABEL: Record<string, string> = {
@@ -21,8 +26,8 @@ const CHECK_LABEL: Record<string, string> = {
   captions: 'Captions',
 }
 
-function clipLabel(c: Clip) {
-  return `Clip ${c.rank}${c.parts > 1 ? ` · Part ${c.part}/${c.parts}` : ''} · ${c.duration.toFixed(0)} s`
+export function clipLabel(c: Clip) {
+  return `${clipName(c.rank)}${c.parts > 1 ? ` · Part ${c.part}/${c.parts}` : ''} · ${c.duration.toFixed(0)} s`
 }
 
 function MusicPanel({ project, clip, busy }: { project: Project; clip: Clip; busy: boolean }) {
@@ -123,7 +128,7 @@ function MusicPanel({ project, clip, busy }: { project: Project; clip: Clip; bus
   )
 }
 
-function useStartedJob(project: Project) {
+export function useStartedJob(project: Project) {
   const qc = useQueryClient()
   return () => {
     qc.setQueryData(['project', project.id], (old: Project | undefined) => (old ? { ...old, status: 'processing' as const } : old))
@@ -141,6 +146,10 @@ function FramingPanel({ project, clip, busy }: { project: Project; clip: Clip; b
     onSuccess: started,
   })
   const caps = clip.captions
+  const scene = useQuery({ queryKey: ['scene', project.id, f?.layout ?? null], queryFn: () => api.scene(project.id), enabled: !!f })
+  const mine = scene.data?.clips.find((c) => c.id === clip.id)
+  const tr = mine?.transitions
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
   return (
     <Section title="Framing" aside={f ? <Badge tone="info">{f.layout_label}</Badge> : <Badge>Not framed yet</Badge>}>
       <label className="label" htmlFor="clip-layout">
@@ -154,7 +163,7 @@ function FramingPanel({ project, clip, busy }: { project: Project; clip: Clip; b
         onChange={(e) => choose.mutate(e.target.value as Layout)}
       >
         <option value="auto">Project setting ({LAYOUT_LABEL[project.options.layout]})</option>
-        {(['full', 'split', 'facecam_inset', 'reaction'] as Layout[]).map((l) => (
+        {(['stacked', 'full', 'split', 'facecam_inset', 'reaction'] as Layout[]).map((l) => (
           <option key={l} value={l}>
             {LAYOUT_LABEL[l]}
           </option>
@@ -171,7 +180,27 @@ function FramingPanel({ project, clip, busy }: { project: Project; clip: Clip; b
           <li>{f.reason}</li>
           <li>{f.subject.note}</li>
           {f.follow && <li>The camera follows the face smoothly and cuts with the scene.</li>}
+          {f.follows_speaker && (
+            <li>When two people do not fit in the frame together, the camera goes to whoever seems to be speaking
+              (the speaker guess below).</li>
+          )}
           {f.zoom_at != null && <li>Pushes in on the key moment at {clock(f.zoom_at)}.</li>}
+          {mine?.people && (
+            <li>
+              People (measured, in sampled frames): {mine.people.usual_people === mine.people.most_people
+                ? `${mine.people.usual_people} on screen`
+                : `usually ${mine.people.usual_people}, up to ${mine.people.most_people}`}
+              {mine.people.tracks.length > 0 && `; ${count(mine.people.tracks.length, 'face')} followed through the clip`}.
+            </li>
+          )}
+          {mine?.people?.speakers && <SpeakerLine people={mine.people} />}
+          {tr && scene.data?.video.measured && (
+            <li>
+              In this clip: {count(tr.cuts.length, 'scene change')}, {count(tr.fades.length, 'fade')},{' '}
+              {count(tr.camera_moves.length, 'sudden camera move')} (measured; the AI is not asked).
+            </li>
+          )}
+          {scene.data?.video.note && <li className="text-faint">{scene.data.video.note}</li>}
           {caps?.moved && <li className="text-accent">{caps.moved}</li>}
           {caps?.label && (
             <li>
@@ -185,7 +214,29 @@ function FramingPanel({ project, clip, busy }: { project: Project; clip: Clip; b
   )
 }
 
-function FinalPanel({ project, clip, busy }: { project: Project; clip: Clip; busy: boolean }) {
+function SpeakerLine({ people }: { people: ClipPeople }) {
+  const who = people.speakers!
+  if (!who.available) return <li className="text-faint">Who speaks: {who.note}</li>
+  // a face is named by where it sits, left to right, among the faces followed in this clip
+  const order = [...people.tracks].sort((a, b) => a.box[0] + a.box[2] / 2 - (b.box[0] + b.box[2] / 2))
+  const place = (id: number) => {
+    if (order.length < 2) return 'the face on screen'
+    const i = order.findIndex((t) => t.id === id)
+    return i === 0 ? 'the face on the left' : i === order.length - 1 ? 'the face on the right' : `face ${i + 1} from the left`
+  }
+  const named = who.by_track.filter((t) => t.seconds > 0).sort((a, b) => b.seconds - a.seconds)
+  return (
+    <li>
+      Who speaks (a guess from mouth movement while words are heard; the AI is not asked):{' '}
+      {named.length
+        ? named.map((t) => `${place(t.track)} ${Math.round(t.share * 100)}% of the speech`).join(', ')
+        : 'no face could be matched to the speech'}
+      . <span className="text-faint">{who.note}</span>
+    </li>
+  )
+}
+
+export function FinalPanel({ project, clip, busy }: { project: Project; clip: Clip; busy: boolean }) {
   const qc = useQueryClient()
   const started = useStartedJob(project)
   const render = useMutation({ mutationFn: () => api.renderFinal(project.id, [clip.id]), onSuccess: started })
@@ -326,7 +377,24 @@ function FinalPanel({ project, clip, busy }: { project: Project; clip: Clip; bus
   )
 }
 
-function Editor({ project, clips, clipId }: { project: Project; clips: Clip[]; clipId: number }) {
+/** Which panels a page shows: the Clip editor has them all; the two studios one job each, on the same clip. */
+export type EditorView = 'all' | 'captions' | 'thumbnail' | 'studio'
+
+const VIEWS: Record<EditorView, { title: string; subtitle: string; empty: string }> = {
+  all: { title: 'Clip editor', subtitle: "Each clip's framing, captions, music and final 1080×1920 render.",
+         empty: 'Pick a project above to edit its clips.' },
+  captions: { title: 'Captions studio', subtitle: 'The words on screen: style, key words, translation, and the checks on timing and placement.',
+              empty: 'Pick a project above to work on its captions.' },
+  thumbnail: { title: 'Thumbnail studio', subtitle: 'The title and the thumbnail for each Short: frames from the real video, text and your brand.',
+               empty: 'Pick a project above to make its titles and thumbnails.' },
+  studio: { title: 'Agent Studio', subtitle: 'Say what you want, read the plan, then change any piece by hand. A clip changes only when you apply an edit.',
+            empty: 'Pick a project above to plan and edit one of its clips.' },
+}
+
+function Editor({ project, clips, clipId, view }: { project: Project; clips: Clip[]; clipId: number; view: EditorView }) {
+  const all = view === 'all'
+  const captions = all || view === 'captions'
+  const thumb = all || view === 'thumbnail'
   const qc = useQueryClient()
   const [, setParams] = useSearchParams()
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -334,7 +402,7 @@ function Editor({ project, clips, clipId }: { project: Project; clips: Clip[]; c
   const [draft, setDraft] = useState<CaptionStyle>(project.options.caption_style)
   const jobs = useQuery({ queryKey: ['jobs', project.id], queryFn: () => api.jobs(project.id) })
   const job = jobs.data?.[0]
-  const busy = job?.status === 'running' || job?.status === 'queued'
+  const busy = job?.status === 'running' || job?.status === 'queued' || job?.status === 'paused'
 
   useEffect(() => setDraft(project.options.caption_style), [project.options.caption_style])
 
@@ -388,17 +456,23 @@ function Editor({ project, clips, clipId }: { project: Project; clips: Clip[]; c
             </Empty>
           )}
           <p className="mt-2 text-xs leading-relaxed text-faint">
-            {clip.framing?.layout_label ?? 'Centre crop'} · Clip {clip.rank}
+            {clip.framing?.layout_label ?? 'Centre crop'} · {clipName(clip.rank)}
             {clip.category ? ` · ${CATEGORY_LABEL[clip.category] ?? clip.category}` : ''}.
           </p>
         </Section>
 
-        <FramingPanel project={project} clip={clip} busy={busy} />
-        <StoryPanel project={project} clip={clip} busy={busy} />
-        <FinalPanel project={project} clip={clip} busy={busy} />
-        <MusicPanel project={project} clip={clip} busy={busy} />
+        {all && (
+          <>
+            <ClipEditPanel project={project} clip={clip} busy={busy} />
+            <FramingPanel project={project} clip={clip} busy={busy} />
+            <StoryPanel project={project} clip={clip} busy={busy} />
+            <FinalPanel project={project} clip={clip} busy={busy} />
+            <MusicPanel project={project} clip={clip} busy={busy} />
+          </>
+        )}
+        {!all && <StudioLinks project={project} clip={clip} view={view} />}
 
-        {caps && (
+        {captions && caps && (
           <Section title="Caption checks" aside={caps.passed ? <Badge tone="good">All passed</Badge> : <Badge tone="bad">Look at these</Badge>}>
             <ul className="space-y-1.5 text-sm">
               {caps.checks.map((c) => (
@@ -420,11 +494,32 @@ function Editor({ project, clips, clipId }: { project: Project; clips: Clip[]; c
                 listen and reject the clip if they are wrong.
               </div>
             )}
+            {caps.emoji && (
+              <p className="mt-3 text-xs leading-relaxed text-soft">
+                Emoji above the captions:{' '}
+                {caps.emoji.shown.length
+                  ? caps.emoji.shown
+                      .map((e) => `${String.fromCodePoint(parseInt(e.code, 16))} at ${clock(e.start)} (“${e.word}”)`)
+                      .join(', ')
+                  : 'none — no word on the emoji list was said'}
+                .{' '}
+                {caps.emoji.missing.length > 0 && (
+                  <span className="text-bad">
+                    {caps.emoji.missing.length} picture(s) missing from tools\emoji, so left out.
+                  </span>
+                )}
+              </p>
+            )}
           </Section>
         )}
       </div>
 
       <div className="space-y-4">
+        {all && <HooksPanel project={project} clip={clip} busy={busy} />}
+        {thumb && <TitlePanel project={project} clip={clip} busy={busy} />}
+        {captions && <CaptionWords project={project} clip={clip} busy={busy} />}
+        {thumb && <ThumbnailPanel project={project} clip={clip} />}
+        {captions && (
         <Section title="Caption style for this project">
           <p className="mb-5 text-sm text-soft">
             One style for every clip and every part in this project, so connected parts match. Saving re-renders the
@@ -453,8 +548,10 @@ function Editor({ project, clips, clipId }: { project: Project; clips: Clip[]; c
             </div>
           )}
         </Section>
+        )}
+        {!captions && job && busy && <JobPanel job={job} />}
 
-        {caps && caps.lines.length > 0 && (
+        {captions && caps && caps.lines.length > 0 && (
           <Section title={`Captions (${caps.line_count} lines, ${caps.word_count} words)`}>
             <ol className="max-h-72 space-y-0.5 overflow-y-auto pr-1">
               {caps.lines.map((l, i) => (
@@ -490,7 +587,26 @@ function Editor({ project, clips, clipId }: { project: Project; clips: Clip[]; c
   )
 }
 
-export default function ClipEditor() {
+function StudioLinks({ project, clip, view }: { project: Project; clip: Clip; view: EditorView }) {
+  const q = `?project=${project.id}&clip=${clip.id}`
+  return (
+    <p className="text-xs leading-relaxed text-faint">
+      The same clip in the{' '}
+      <Link to={`/editor${q}`} className="text-accent hover:underline">Clip editor</Link>
+      {' '}(cut, misheard-word fixes, framing, music, final render)
+      {view === 'captions' ? (
+        <> or the <Link to={`/thumbnails${q}`} className="text-accent hover:underline">Thumbnail studio</Link>.</>
+      ) : (
+        <> or the <Link to={`/captions${q}`} className="text-accent hover:underline">Captions studio</Link>.</>
+      )}
+    </p>
+  )
+}
+
+export function ClipWorkspace({ view, children }: {
+  view: EditorView
+  children?: (project: Project, clips: Clip[], clip: Clip) => ReactNode
+}) {
   const [params, setParams] = useSearchParams()
   const projectId = Number(params.get('project'))
   const clipId = Number(params.get('clip'))
@@ -511,8 +627,8 @@ export default function ClipEditor() {
   return (
     <>
       <PageHeader
-        title="Clip editor"
-        subtitle="Each clip's framing, captions, music and final 1080×1920 render."
+        title={VIEWS[view].title}
+        subtitle={VIEWS[view].subtitle}
         actions={
           withClips.length > 0 && (
             <select
@@ -544,7 +660,7 @@ export default function ClipEditor() {
             </Link>
           </Empty>
         ) : (
-          <Empty title="Choose a project">Pick a project above to edit its clips’ captions.</Empty>
+          <Empty title="Choose a project">{VIEWS[view].empty}</Empty>
         )
       ) : project.isError ? (
         <ErrorNote>{project.error.message}</ErrorNote>
@@ -556,9 +672,15 @@ export default function ClipEditor() {
             Open the project
           </Link>
         </Empty>
+      ) : children ? (
+        children(project.data, clips.data, clips.data.find((c) => c.id === clipId) ?? clips.data[0])
       ) : (
-        <Editor project={project.data} clips={clips.data} clipId={clipId} />
+        <Editor project={project.data} clips={clips.data} clipId={clipId} view={view} />
       )}
     </>
   )
+}
+
+export default function ClipEditor() {
+  return <ClipWorkspace view="all" />
 }

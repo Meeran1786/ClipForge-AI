@@ -24,10 +24,16 @@ class Settings(BaseSettings):
     # tool (uses the owner's subscription); "api" = a Gemini API key.
     gemini_route: str = "agy"
     agy_path: str = r"D:\Helios\tools\agy\bin\agy.exe"
+    # ClipForge's own AGY sign-in (2026-12-07), so it can use a different account
+    # from other tools on this PC. When set, AGY runs with this folder as its home
+    # and keeps the sign-in in a private file there instead of Windows Credential
+    # Manager. Sign in once with clipforge-agy.cmd. Empty: the PC's shared sign-in.
+    agy_home: Path | None = None
     # Tried in order; the first that answers is kept for the rest of the run.
-    # Tested 2026-11-15: claude-sonnet-4-6 answered reliably through this
-    # sign-in; the Gemini tiers returned empty replies or timed out.
-    agy_models: str = "claude-sonnet-4-6,gemini-3.8-flash-medium"
+    # 2026-12-06: Antigravity dropped claude-sonnet-4-6 and gemini-3.8-*; it now
+    # offers only the Gemini 4 Hydrogen tiers, and high and medium both answered.
+    # If none of these is offered any more, the tool's own list (`agy models`) is used.
+    agy_models: str = "gemini-4-hydrogen-high,gemini-4-hydrogen-medium"
     ai_timeout_seconds: int = 300
     gemini_model: str = ""  # required when gemini_route is "api"
     ffmpeg_dir: Path = REPO_ROOT / "tools" / "ffmpeg"
@@ -49,6 +55,7 @@ class Settings(BaseSettings):
     outreach_interval_seconds: int = 30
 
     fonts_dir: Path = REPO_ROOT / "tools" / "fonts"
+    emoji_dir: Path = REPO_ROOT / "tools" / "emoji"  # Noto Emoji pictures for emoji beside captions
     export_dir: Path | None = None  # finished Shorts are exported here (default: data\exports)
     # OpenCV's YuNet face model (MIT licence), for framing the shot around faces.
     face_model: Path = REPO_ROOT / "tools" / "models" / "face_detection_yunet_2023mar.onnx"

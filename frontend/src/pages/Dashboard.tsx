@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { ProjectRow } from '../components/ProjectRow'
+import { Today } from '../components/Today'
 import { Empty, ErrorNote, JobPanel, PageHeader, Section, Spinner } from '../ui'
 
 function Stat({ label, value, note }: { label: string; value: number; note?: string }) {
@@ -26,7 +27,7 @@ export default function Dashboard() {
   return (
     <>
       <PageHeader
-        title="Dashboard"
+        title="Overview"
         subtitle="Long videos in, reviewed Shorts out."
         actions={
           <Link to="/new" className="btn btn-primary">
@@ -46,9 +47,13 @@ export default function Dashboard() {
         />
       </div>
 
+      <div className="mt-6">
+        <Today />
+      </div>
+
       <div className="mt-6 grid gap-6 lg:grid-cols-5">
         <div className="lg:col-span-3">
-          <Section title="Processing">
+          <Section title="Processing" aside={<Link className="text-xs text-soft hover:text-ink" to="/queue">Whole queue</Link>}>
             {s.active_jobs.length === 0 ? (
               <Empty title="Nothing is processing">Start a project and its progress shows here, stage by stage.</Empty>
             ) : (

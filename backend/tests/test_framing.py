@@ -87,6 +87,54 @@ def test_layout_choice_and_requests_that_cannot_be_met():
     assert fr.choose_layout(speaker, "reaction")[0] == "reaction"
 
 
+def test_automatic_keeps_the_whole_picture_of_a_landscape_video_and_split_screen_can_still_be_chosen():
+    cam = fr.Subject("facecam", Box(1400, 700, 400, 300), 0.8)
+    speaker = fr.Subject("face", None, 0.9)
+    nothing = fr.Subject("none")
+    for subject in (cam, speaker, nothing):
+        assert fr.choose_layout(subject, "auto", landscape=True)[0] == "stacked"
+    assert fr.choose_layout(cam, "split", landscape=True)[0] == "split", "the owner's own choice is kept"
+    assert fr.choose_layout(speaker, "auto", landscape=False)[0] == "full", "an upright video is not shrunk"
+    layout, why = fr.choose_layout(speaker, "stacked", landscape=False)
+    assert layout == "full" and "landscape" in why
+    plan, _subject, _why = fr.plan_clip(facecam_samples(60), W, H, None, None, [], facecam=Box(1400, 700, 400, 300))
+    assert plan.layout == "stacked"
+
+
+def test_the_stacked_layout_crops_nothing_and_leaves_rows_for_the_title_and_captions():
+    from clipforge.captions import DEFAULT_POSITION, LABEL_ZONE
+    from clipforge.title_overlay import TOP_LIMIT
+
+    for cam in (Box(1400, 700, 400, 300), Box(0, 115, 797, 964), None):  # a webcam, a tall box, none
+        plan = FramePlan("stacked", W, H, {"t": [0.0], "x": [960.0], "y": [540.0], "cuts": []}, cam)
+        regions = plan.regions(2.0)
+        roles = {role: (src, dst) for src, dst, role in regions}
+        assert roles["bg"][1].to_list() == [0, 0, 1080, 1920], "the blurred copy fills the frame"
+        src, dst = roles["main"]
+        assert src.to_list() == [0, 0, W, H], "the whole picture, nothing cut"
+        assert dst.w == 1080 and dst.h == pytest.approx(1080 * H / W)
+        assert dst.y >= TOP_LIMIT + 80, "a row for a one-line opening title above the picture"
+        assert dst.y1 < DEFAULT_POSITION / 100 * 1920 - 40, "captions sit on the blur under the picture"
+        if cam is None:
+            assert "cam" not in roles
+            continue
+        csrc, cdst = roles["cam"]
+        assert csrc.to_list() == cam.to_list(), "the whole facecam, nothing cut"
+        assert cdst.w / cdst.h == pytest.approx(cam.w / cam.h), "not stretched"
+        assert cdst.y >= 0 and cdst.y1 <= LABEL_ZONE * 1920 and cdst.w <= 760
+        assert cdst.cx == pytest.approx(540)
+    face_at = [face(400, 500, 200)]  # a face near the edge of the picture: split and full would cut into it
+    stacked = FramePlan("stacked", W, H, {"t": [0.0], "x": [960.0], "y": [540.0], "cuts": []}, None)
+    [f] = stacked.faces_out(0.0, face_at)
+    assert f.w == pytest.approx(200 * 1080 / W, rel=0.01), "the face is shown whole"
+
+
+def test_an_upright_video_asked_for_stacked_is_framed_as_full_screen():
+    plan = FramePlan("stacked", 1080, 1920, {"t": [0.0], "x": [540.0], "y": [960.0], "cuts": []}, None)
+    [(src, dst, role)] = plan.regions(0.0)
+    assert role == "main" and dst.to_list() == [0, 0, 1080, 1920]
+
+
 # ---- the camera path ---------------------------------------------------------------------
 
 
@@ -445,14 +493,14 @@ def only_clip(client, project):
     return clip
 
 
-def test_a_facecam_clip_is_framed_as_split_screen_and_says_why(client, sample_video, monkeypatch):
+def test_a_landscape_facecam_clip_is_framed_whole_and_stacked_and_says_why(client, sample_video, monkeypatch):
     monkeypatch.setattr(pipelines, "make_detector", lambda _s: FakeDetector())
     project = make_project(client, sample_video)
     clip = only_clip(client, project)
     framing = clip["framing"]
-    assert framing["layout"] == "split" and framing["subject"]["kind"] == "facecam"
+    assert framing["layout"] == "stacked" and framing["subject"]["kind"] == "facecam"
     assert "facecam" in framing["reason"] and framing["samples"] >= 5 and framing["detector"]
-    assert project["analysis"]["framing"]["layouts"] == {"split": 1}
+    assert project["analysis"]["framing"]["layouts"] == {"stacked": 1}
     assert project["analysis"]["framing"]["facecam"]["kind"] == "facecam"
     assert clip["has_vertical"]
 
@@ -460,7 +508,7 @@ def test_a_facecam_clip_is_framed_as_split_screen_and_says_why(client, sample_vi
 def test_without_the_face_model_the_centre_is_kept_and_the_reason_given(client, sample_video, monkeypatch):
     monkeypatch.setattr(pipelines, "make_detector", lambda _s: None)
     clip = only_clip(client, make_project(client, sample_video))
-    assert clip["framing"]["layout"] == "full" and not clip["framing"]["detector"]
+    assert clip["framing"]["layout"] == "stacked" and not clip["framing"]["detector"]
     assert "not installed" in clip["framing"]["subject"]["note"]
 
 
@@ -495,7 +543,7 @@ def test_one_clips_layout_can_be_chosen_by_hand_and_set_back(client, sample_vide
     assert clip["framing"]["layout"] == "reaction" and clip["framing"]["requested"] == "reaction"
     client.patch(f"/api/projects/{project['id']}/clips/{clip['id']}/framing", json={"layout": "auto"})
     clip = only_clip(client, wait_ready(client, project["id"]))
-    assert clip["framing"]["layout"] == "split" and clip["framing"]["requested"] is None
+    assert clip["framing"]["layout"] == "stacked" and clip["framing"]["requested"] is None
 
 
 def test_only_approved_clips_are_rendered_as_final_shorts(client, sample_video, settings, monkeypatch):
@@ -513,7 +561,7 @@ def test_only_approved_clips_are_rendered_as_final_shorts(client, sample_video, 
     clip = only_clip(client, project)
     final = clip["final"]
     assert final["exists"] and final["passed"], final["checks"]
-    assert (final["width"], final["height"]) == (1080, 1920) and final["layout"] == "split"
+    assert (final["width"], final["height"]) == (1080, 1920) and final["layout"] == "stacked"
     assert "file" not in final, "the server's file path is not sent to the dashboard"
     assert final["loudness"]["lufs"] == pytest.approx(-14, abs=1.0)
     assert project["analysis"]["final"]["made"] == 1
@@ -589,3 +637,50 @@ def test_a_steady_line_in_the_game_is_not_taken_for_the_overlays_edge():
     box, sides = fr.snap_to_overlay(frames, guess, W, H, core)
     assert box.y == pytest.approx(411, abs=15), box
     assert box.x1 == pytest.approx(525, abs=15) and box.y1 == pytest.approx(735, abs=15)
+
+
+# ---- Watch benchmark fixes (2026-12-08) ------------------------------------------------
+
+
+def cam_samples(pattern: str, step: float = 0.2, elsewhere: str = "") -> list[Sample]:
+    """'F' = the streamer in the facecam, '.' = nobody there; `elsewhere` 'X' = a face in another part of the box."""
+    out = []
+    for i, ch in enumerate(pattern):
+        faces = [face(300, 800, 200)] if ch == "F" else []
+        if i < len(elsewhere) and elsewhere[i] == "X":
+            faces.append(face(500, 450, 230))  # someone in a cut-away shot, higher up and bigger
+        out.append(Sample(round(i * step, 2), faces))
+    return out
+
+
+CAM = Box(0, 115, 880, 965)  # a tall facecam box, as found in the benchmark video
+
+
+def test_the_stacked_panel_is_hidden_during_a_cut_away():
+    s = cam_samples("FFFFFFFFFF" + "......." + "FFFFFFFFFF")
+    assert fr.facecam_gaps(s, CAM) == [[2.0, 3.4]], "1.4 s with nobody in the facecam"
+    plan = FramePlan("stacked", W, H, {"t": [0.0], "x": [960.0], "y": [540.0], "cuts": []}, CAM, cam_off=[[2.0, 3.4]])
+    assert "cam" in {r for _, _, r in plan.regions(1.0)}
+    assert "cam" not in {r for _, _, r in plan.regions(2.5)}, "no meaningless slice of the other shot"
+    assert "cam" in {r for _, _, r in plan.regions(3.4)}
+    back = FramePlan.from_dict(plan.to_dict())
+    assert back.cam_off == [[2.0, 3.4]], "kept with the clip's framing"
+
+
+def test_the_panel_stays_for_a_face_missed_a_moment_and_does_not_blink():
+    assert fr.facecam_gaps(cam_samples("FFFFF...FFFFF"), CAM) == [], "0.6 s: a missed face, not a cut-away"
+    s = cam_samples("FFFFF" + "......" + "FF" + "......" + "FFFFF")
+    assert fr.facecam_gaps(s, CAM) == [[1.0, 3.8]], "back for 0.4 s in the middle: one gap"
+    assert fr.facecam_gaps(cam_samples("FFFFF......"), CAM) == [[1.0, 1e9]], "a gap to the end of the clip"
+
+
+def test_a_face_in_the_other_shot_does_not_count_as_the_facecam():
+    s = cam_samples("FFFFFFFFFF" + "........" + "FFFFFFFFFF", elsewhere="." * 10 + "X" * 8)
+    assert fr.facecam_gaps(s, CAM) == [[2.0, 3.6]]
+
+
+def test_only_the_stacked_layout_hides_its_panel():
+    s = cam_samples("FFFFFFFFFF" + "......." + "FFFFFFFFFF")
+    split, _, _ = fr.plan_clip(s, W, H, "split", None, [], facecam=CAM)
+    stacked, _, _ = fr.plan_clip(s, W, H, "stacked", None, [], facecam=CAM)
+    assert split.cam_off == [] and stacked.cam_off == [[2.0, 3.4]]

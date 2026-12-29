@@ -36,7 +36,7 @@ from typing import Any, Callable
 
 import httpx
 
-from .rights import PUBLISHABLE
+from .rights import PUBLISH_REFUSAL, PUBLISHABLE, publish_refusal
 
 SCOPES = ["https://www.googleapis.com/auth/youtube"]  # upload, and change a video's privacy afterwards
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -44,6 +44,8 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 API = "https://www.googleapis.com/youtube/v3"
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
+THUMBNAIL_URL = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
+THUMBNAIL_MAX = 2 * 1024 * 1024
 CHUNK = 8 * 1024 * 1024  # a multiple of 256 KiB, as resumable uploads require
 
 CATEGORIES = {"20": "Gaming", "24": "Entertainment", "23": "Comedy", "22": "People & Blogs", "17": "Sports",
@@ -234,8 +236,7 @@ def revoke(settings, http: httpx.Client) -> None:
 # ---- what may be published ---------------------------------------------------------------------
 
 
-RIGHTS_REFUSAL = ("Refused: the rights to this video are not confirmed. Record that you own it, or the creator's "
-                  "permission with its evidence, before anything is uploaded.")
+RIGHTS_REFUSAL = PUBLISH_REFUSAL["unverified"]
 
 
 def publish_blocker(rights_status: str, clip, override: bool = False, defaults: dict | None = None) -> str | None:
@@ -243,8 +244,9 @@ def publish_blocker(rights_status: str, clip, override: bool = False, defaults: 
 
     Checked in the API and again in the upload stage, right before any request is sent.
     """
-    if rights_status not in PUBLISHABLE:
-        return RIGHTS_REFUSAL
+    why = publish_refusal(rights_status)  # the effective status: see rights.publish_status
+    if why:
+        return why
     checklist = shorts_checklist(rights_status, clip, connected=True, channel=None, defaults=defaults or {})
     return checklist_blocker(checklist, override)
 
@@ -260,12 +262,17 @@ HASHTAGS_IGNORED_OVER = 60  # with more hashtags than this, YouTube ignores all 
 TRUE_PEAK_MAX = -1.0
 
 
+def _sentence(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
 def _item(name: str, label: str, status: str, detail: str, overridable: bool = False) -> dict[str, Any]:
     return {"name": name, "label": label, "status": status, "detail": detail, "overridable": overridable}
 
 
 def shorts_checklist(
     rights_status: str, clip, *, connected: bool, channel: str | None, defaults: dict[str, Any],
+    rights_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Everything that must be true before a Short goes to YouTube, each with its reason.
 
@@ -279,13 +286,18 @@ def shorts_checklist(
     title = (meta.get("title") or "").strip()
     description = meta.get("description") or ""
 
+    info = rights_info or {}
     if rights_status in PUBLISHABLE:
+        until = f" Valid until {info['expires']}." if info.get("expires") and rights_status != "own" else ""
         add(_item("rights", "Rights to the source video", "ok",
                   {"own": "Your own video.", "licensed": "Licensed.",
-                   "creator_permission": "The creator gave permission."}[rights_status]))
+                   "creator_permission": "The creator gave permission."}[rights_status] + until))
+        if info.get("restrictions") and rights_status != "own":
+            add(_item("conditions", "Conditions of the permission", "warn",
+                      f"Check this Short keeps to them: {info['restrictions']}"))
     else:
         add(_item("rights", "Rights to the source video", "fail",
-                  "Not confirmed. Record that you own it, or the creator's permission with its evidence."))
+                  _sentence(publish_refusal(rights_status).removeprefix("Refused: "))))
     add(_item("approved", "Approved by you", "ok" if clip.review == "approved" else "fail",
               "Approved." if clip.review == "approved" else "Approve the clip first."))
 
@@ -530,6 +542,22 @@ def set_publish_at(settings, http: httpx.Client, video_id: str, publish_at: str 
     if resp.status_code != 200:
         raise YouTubeError(f"Could not change the publish time: {_google_error(resp)}")
     return resp.json().get("status") or {}
+
+
+def set_thumbnail(settings, http: httpx.Client, video_id: str, path: Path) -> dict[str, Any]:
+    """Send the owner's thumbnail for one of their videos (thumbnails.set). Sent once when the owner asks;
+    a refusal (an unverified channel, a Short YouTube does not take one for) is reported, never retried."""
+    data = path.read_bytes()
+    if len(data) > THUMBNAIL_MAX:
+        raise Refused("The thumbnail is over YouTube's 2 MB limit.")
+    token = access_token(settings, http)
+    resp = http.post(THUMBNAIL_URL, params={"videoId": video_id, "uploadType": "media"},
+                     headers={**_auth(token), "Content-Type": "image/jpeg"}, content=data)
+    if resp.status_code != 200:
+        if resp.status_code in (400, 403, 404, 429):
+            raise Refused(f"YouTube did not take the thumbnail: {_google_error(resp)}")
+        raise YouTubeError(f"Could not send the thumbnail: {_google_error(resp)}")
+    return resp.json()
 
 
 def shorts_url(video_id: str) -> str:

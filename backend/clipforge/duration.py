@@ -33,6 +33,7 @@ ANSWER_WINDOW = 2.5  # a reply starting this soon after a question belongs with 
 EVENT_BEFORE, EVENT_AFTER = 0.3, 2.0  # a loud moment this close to the cut is still under way
 BEAT_GAP = 2.0  # a pause this long separates one beat from the next
 LONG_GAP = 4.0  # a pause this long ends a sentence even after a comma
+LINE_END_GAP = 0.3  # where the speech model ended a line, a pause this long before a capital ends a sentence
 TAG_ON_WORDS = 3  # a line this short, right after another, belongs with it ("Completely gone.")
 TAG_ON_GAP = 1.0
 EXTRA_LINE_COST = 3.0  # score cost of each line taken beyond the moment's own last line
@@ -48,6 +49,8 @@ BEAT_START_WITHIN = 0.8  # a loud moment starting this soon after the last word.
 BEAT_KEEP = 1.2  # ...is kept for this long, never into the next words
 
 _TERMINAL = (".", "?", "!", "…")
+_JOINING = {"and", "so", "but", "or", "because", "then"}  # a line opening with these carries a thought on
+OPEN_THOUGHT_COST = 10
 _CLOSERS = "\"'”’)]"
 
 
@@ -56,6 +59,7 @@ class Word:
     s: float
     e: float
     t: str
+    line_end: bool = False  # the speech model ended a line on this word
 
 
 @dataclass
@@ -146,7 +150,12 @@ def build_sentences(words: list[Word]) -> list[Sentence]:
       is unreliable after a pause);
     * one second or more before a capitalised word: probably finished, but not
       certain, so it is not trusted as a place to end a clip;
-    * four seconds or more, even after a comma: nobody is still mid-sentence.
+    * four seconds or more, even after a comma: nobody is still mid-sentence;
+    * 0.3 seconds or more before a capitalised word, where the speech model
+      itself ended a line, and the word has no comma: its line breaks follow
+      the speaker, and the model often leaves out the full stop there
+      ("Yeah, perfect" | "And in the final hours", found in the Watch
+      benchmark, 2026-12-08, where the narrator's line was joined on).
 
     A shorter pause after a comma is a speaker thinking ("what I mean is, ...
     you should"): the sentence carries on.
@@ -164,6 +173,8 @@ def build_sentences(words: list[Word]) -> list[Sentence]:
                 terminal = True  # a clear pause after a complete-sounding word: treat as a full stop
             elif gap >= LONG_GAP:
                 soft = True
+            elif w.line_end and gap >= LINE_END_GAP and nxt.t[:1].isupper() and not carries_on:
+                terminal = True
             elif gap >= SOFT_END_GAP and nxt.t[:1].isupper() and not carries_on:
                 soft = True
         if terminal or soft or nxt is None:
@@ -208,6 +219,12 @@ def ending_quality(
     score, problems = 50, []
     if s.terminal:
         score += 20
+        # Ended only by a pause, and opened by "And"/"So"/"But": a thought that is starting, not finishing
+        # (a narrator's "And in the final hours" was taken as a clip's last line, Watch benchmark 2026-12-08).
+        first = s.text.split(" ", 1)[0].strip(",").lower()
+        if first in _JOINING and not _ends_sentence(s.text):
+            score -= OPEN_THOUGHT_COST
+            problems.append("the last line starts a new thought rather than finishing one")
     else:
         problems.append("the last sentence trails off without a clear end")
 

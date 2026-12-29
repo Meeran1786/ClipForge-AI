@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -10,7 +11,7 @@ from .captions import CaptionStyle
 from .duration import MAX_TARGET, MIN_TARGET, DurationSettings
 from .models import Project, iso
 from .music import MOODS
-from .rights import download_blocker
+from .rights import download_blocker, publish_status
 
 CATEGORIES = [
     "funny", "shocking", "unexpected", "horror", "rage",
@@ -19,8 +20,9 @@ CATEGORIES = [
     "suspense", "celebration", "punchline", "gameplay_outcome",
 ]
 
-RightsStatus = Literal["own", "licensed", "creator_permission", "unverified"]
-Layout = Literal["auto", "full", "facecam_inset", "reaction", "split"]
+# pending: asked, no answer yet; not_authorized: the creator refused or the permission was withdrawn
+RightsStatus = Literal["own", "licensed", "creator_permission", "pending", "not_authorized", "unverified"]
+Layout = Literal["auto", "stacked", "full", "facecam_inset", "reaction", "split"]
 
 
 class ProjectOptions(BaseModel):
@@ -63,6 +65,8 @@ class ProjectOptions(BaseModel):
     # only this part of a link's video is downloaded and used, in seconds (for example a campaign's approved range)
     source_start: float | None = Field(default=None, ge=0)
     source_end: float | None = Field(default=None, gt=0)
+    # 11.6: the creator brand kit used for this project's watermark, title tone and thumbnails (None: none)
+    brand_profile_id: int | None = None
 
     @model_validator(mode="after")
     def _section_in_order(self) -> "ProjectOptions":
@@ -116,15 +120,41 @@ class ProjectCreate(BaseModel):
     creator: str | None = Field(default=None, max_length=200)
     rights_status: RightsStatus = "unverified"
     rights_note: str | None = Field(default=None, max_length=2000)
+    rights_expires: date | None = None
+    rights_restrictions: str | None = Field(default=None, max_length=2000)
     options: ProjectOptions = Field(default_factory=ProjectOptions)
     # use the permission recorded for this streamer on the Permissions page
     permission_id: int | None = None
+    # 11.7: make a second project from a video that already has one
+    allow_duplicate: bool = False
+
+
+class BatchItem(BaseModel):
+    source: Literal["local", "url"]
+    path: str | None = None
+    url: str | None = None
+    title: str | None = Field(default=None, max_length=300)
+
+
+class ProjectBatch(BaseModel):
+    """Several videos at once (11.7): each becomes its own project, with the same options and rights record."""
+
+    items: list[BatchItem] = Field(min_length=1, max_length=20)
+    creator: str | None = Field(default=None, max_length=200)
+    rights_status: RightsStatus = "unverified"
+    rights_note: str | None = Field(default=None, max_length=2000)
+    rights_expires: date | None = None
+    rights_restrictions: str | None = Field(default=None, max_length=2000)
+    options: ProjectOptions = Field(default_factory=ProjectOptions)
+    allow_duplicate: bool = False
 
 
 class RightsUpdate(BaseModel):
     rights_status: RightsStatus
     creator: str | None = Field(default=None, max_length=200)
     rights_note: str | None = Field(default=None, max_length=2000)
+    rights_expires: date | None = None
+    rights_restrictions: str | None = Field(default=None, max_length=2000)
 
 
 class AttachFile(BaseModel):
@@ -200,6 +230,7 @@ def project_to_dict(p: Project, *, clip_count: int = 0) -> dict[str, Any]:
         "analysis": {
             "audio": analysis.get("audio"),
             "video": analysis.get("video"),
+            "scene": analysis.get("scene"),
             "transcript": transcript or None,
             "moments": analysis.get("moments"),
             "clips": analysis.get("clips"),
@@ -225,6 +256,9 @@ def project_to_dict(p: Project, *, clip_count: int = 0) -> dict[str, Any]:
         "creator": p.creator,
         "rights_status": p.rights_status,
         "rights_note": p.rights_note,
+        "rights_expires": p.rights_expires,
+        "rights_restrictions": p.rights_restrictions,
+        "publish_status": publish_status(p),
         "permission_id": p.permission_id,
         "options": normalise_options(p.options),
         "media": p.media,

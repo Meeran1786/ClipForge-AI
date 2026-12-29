@@ -52,7 +52,7 @@ export function Section({
 }) {
   return (
     <section className="card">
-      <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
         <h2 className="text-sm font-semibold">{title}</h2>
         {aside}
       </div>
@@ -172,6 +172,7 @@ export function StageList({ job }: { job: Job }) {
 const JOB_TONE: Record<Job['status'], Tone> = {
   queued: 'neutral',
   running: 'info',
+  paused: 'warn',
   done: 'good',
   failed: 'bad',
   cancelled: 'neutral',
@@ -179,6 +180,7 @@ const JOB_TONE: Record<Job['status'], Tone> = {
 const JOB_LABEL: Record<Job['status'], string> = {
   queued: 'Queued',
   running: 'Running',
+  paused: 'Paused',
   done: 'Finished',
   failed: 'Failed',
   cancelled: 'Cancelled',
@@ -188,12 +190,25 @@ const JOB_KIND: Record<string, string> = {
   ingest_url: 'Downloading, preparing and analysing video',
   analyze: 'Analysing video',
   selftest: 'Pipeline self-test',
+  edit: 'Applying your edits',
+  reframe: 'Framing again',
+  caption: 'Captioning again',
+  remix: 'Choosing music again',
+  cut: 'Cutting again',
+  final: 'Rendering final Shorts',
+  translate: 'Translating captions',
+  hooks: 'Suggesting hooks',
+  director: 'Planning the edit (Director)',
+  agent_edit: 'Making a new Short (Agent Studio)',
 }
 
 export function JobPanel({ job, title }: { job: Job; title?: string }) {
   const cancel = useMutation({ mutationFn: () => api.cancelJob(job.id) })
   const retry = useMutation({ mutationFn: () => api.retryJob(job.id) })
-  const active = job.status === 'running' || job.status === 'queued'
+  const pause = useMutation({ mutationFn: () => api.pauseJob(job.id) })
+  const resume = useMutation({ mutationFn: () => api.resumeJob(job.id) })
+  const first = useMutation({ mutationFn: () => api.setJobPriority(job.id, (job.priority ?? 0) + 1) })
+  const active = job.status === 'running' || job.status === 'queued' || job.status === 'paused'
   const done = job.stages.filter((s) => s.status === 'done').length
 
   return (
@@ -202,11 +217,34 @@ export function JobPanel({ job, title }: { job: Job; title?: string }) {
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="truncate text-sm font-medium">{title ?? JOB_KIND[job.kind] ?? job.kind}</span>
           <Badge tone={JOB_TONE[job.status]}>{JOB_LABEL[job.status]}</Badge>
+          {job.status === 'queued' && job.queue_position != null && (
+            <span className="text-xs text-soft">{job.queue_position === 1 ? 'next in line' : `number ${job.queue_position} in line`}</span>
+          )}
         </div>
         <div className="flex items-center gap-3">
           <span className="text-xs tabular-nums text-soft">
             {done} of {job.stages.length} stages · {Math.round(job.progress * 100)}%
           </span>
+          {job.status === 'queued' && (job.queue_position ?? 1) > 1 && (
+            <button className="btn h-8 px-3" title="Run this sooner" onClick={() => first.mutate()} disabled={first.isPending}>
+              Move up
+            </button>
+          )}
+          {(job.status === 'running' || job.status === 'queued') && (
+            <button
+              className="btn h-8 px-3"
+              title="Stops after the current stage and keeps what is done"
+              onClick={() => pause.mutate()}
+              disabled={pause.isPending || pause.data?.pausing}
+            >
+              {pause.data?.pausing && job.status === 'running' ? 'Pausing…' : 'Pause'}
+            </button>
+          )}
+          {job.status === 'paused' && (
+            <button className="btn h-8 px-3" onClick={() => resume.mutate()} disabled={resume.isPending}>
+              Resume
+            </button>
+          )}
           {active && (
             <button className="btn h-8 px-3" onClick={() => cancel.mutate()} disabled={cancel.isPending}>
               Cancel

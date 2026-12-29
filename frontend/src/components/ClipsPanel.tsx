@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, type Clip, type Project } from '../api'
-import { CATEGORY_LABEL, duration as clock } from '../format'
+import { clipName, CATEGORY_LABEL, duration as clock } from '../format'
 import { Badge, Empty, ErrorNote, Section } from '../ui'
 import { describeDuration, MODE_INFO } from './OptionsForm'
 import { QualityList, ScoreBadge } from './Quality'
@@ -65,7 +65,7 @@ function ClipCard({ project, clip }: { project: Project; clip: Clip }) {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-semibold">
-              Clip {clip.rank}
+              {clipName(clip.rank)}
               {multi && ` · Part ${clip.part} of ${clip.parts}`}
             </span>
             {clip.category && <Badge tone="info">{CATEGORY_LABEL[clip.category] ?? clip.category}</Badge>}

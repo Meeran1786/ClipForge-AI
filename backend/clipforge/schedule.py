@@ -22,6 +22,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, select
 
 from . import youtube as yt
+from .rights import publish_status
+from .jobs.engine import ACTIVE_JOB
 from .models import Clip, Job, Project, Setting, iso, utcnow
 
 log = logging.getLogger("clipforge.schedule")
@@ -147,7 +149,7 @@ def blocker(s, project: Project, clip: Clip) -> str | None:
     from .pipelines import youtube_defaults
 
     override = bool((clip.youtube or {}).get("uploaded_anyway"))
-    return yt.publish_blocker(project.rights_status, clip, override, youtube_defaults(s))
+    return yt.publish_blocker(publish_status(project), clip, override, youtube_defaults(s))
 
 
 def narrated(clip: Clip) -> bool:
@@ -164,7 +166,7 @@ def narrated(clip: Clip) -> bool:
 
 def project_busy(s, project_id: int) -> bool:
     return bool(s.scalar(select(func.count(Job.id)).where(Job.project_id == project_id,
-                                                          Job.status.in_(("queued", "running")))))
+                                                          Job.status.in_(ACTIVE_JOB))))
 
 
 def upcoming(s, now: datetime) -> list[dict[str, Any]]:

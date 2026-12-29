@@ -222,12 +222,83 @@ Line widths are measured from the font files using the renderer's own sizing
 rule (font size = winAscent + winDescent). Every clip gets a caption report:
 first caption on time, last word shown in full, no line ending early or
 lingering, every word once and in order, clear of the label and button areas,
-fits the width, and the words the speech model was unsure of. The `captions`
+fits the width, and the words the speech model was unsure of. Since
+2026-12-08 two more: number pieces the speech model split ("$100" + ",000",
+"50" + "%") are joined into one caption word when they touch
+(`captions.join_number_pieces`; nothing is added or changed), and
+`heard_speech_has_captions` fails when the clip keeps a stretch of a second or
+more where a voice is heard but no words were written. Those stretches come
+from the `transcript` stage: after each chunk, faster-whisper's own speech
+detector (Silero, no text) runs on the chunk's audio with tight settings
+(`transcript.HEARD_SPEECH_VAD`), and its spans more than 0.4 s from any word
+are kept in the project's analysis as `transcript.unworded`. The speech model
+was asked again on such a stretch in testing and invented words, so nothing is
+captioned there; the owner listens and decides. If the detector fails, the
+transcript is kept without it. The `captions`
 stage renders a 540×960 preview from the original video (framed as in section 5) with
 the captions burned in; one caption style per project keeps parts consistent,
 and changing it re-renders through the `caption` pipeline without re-cutting.
 
+### Opening title (added 2026-12-06)
+
+The owner's own words over the first seconds of a Short (`title_overlay.py`,
+`api/title.py`, Clip editor → Opening title). Per clip, stored in the new
+nullable column `clips.title_overlay`; an empty title or "off" means no title,
+and nothing else in the render changes.
+
+- **Drawn like the captions.** The title, subtitle, a full-width band and a
+  small accent bar are more events in the clip's ASS file (layers 5–7, above
+  captions and Story items), so libass draws them in the same pass. An
+  optional logo image cannot be drawn by ASS; the frame compositor blends it
+  in with the same opacity, offset and scale curves (`title_overlay.phase`).
+  No extra encode, no extra FFmpeg input.
+- **Timing.** From the first frame for `seconds` (default 3.0, 0.5–10, never
+  past the clip). Entry pop / fade / slide up / none (0.35 s), exit fade /
+  slide away / none (0.30 s); each is split into in, hold and out events that
+  join with no gap.
+- **Where it goes.** Top, centre or bottom, then checked against everything
+  else on screen during its seconds: the caption line (kept 64 px away, so the
+  title does not read as one more caption line), the PART label, the creator
+  credit, Story-mode items, faces (the same face samples and margin as the
+  captions), the area below 78% (YouTube's channel name and title) and the
+  top 18%. Above 40% down it may be 900 px wide; lower down it keeps to the
+  captions' centre 740 px, clear of YouTube's button column. A long title
+  wraps to three lines and then shrinks (to 60% at most) to fit its zone; it
+  moves to another zone only to get off a face or out of the way, and the
+  editor says when and why.
+- **Preview = render.** `pipelines._overlays` lays out captions, label,
+  credit, Story items and the title for both the render and the editor's live
+  preview (`pipelines.title_still`), which composes one frame with the real
+  compositor and burns the same ASS file with libass at the same clip time.
+
+What it cannot see: text and HUD burned into the gameplay itself (a game's
+own title cards, scoreboards, health bars). The owner picks the position
+there.
+
 ## 5. Framing and layouts
+
+**Stacked layout (added 2026-12-07).** The owner's reference reel and a report
+that faces were being cut led to a layout that crops nothing:
+`framing.stacked_regions`. Bottom to top in drawing order: a blurred, dimmed
+copy of the picture fills the frame (role `bg`); the whole landscape picture
+at full width from 480 px down (it ends near 57%, so captions at 60% sit on
+the blur under it); the whole facecam box, aspect kept, in a white-bordered
+panel between 40 and 330 px (inside the top 18%, where only the PART label
+and credit go), at most 760 px wide. The opening title's top row (18% + 24 px)
+falls between the panel and the picture. Automatic chooses it for any source
+at least 1.2 times wider than tall; an upright source asked for it falls back
+to full screen. No camera path or zoom is used, so nothing is cut. Cause of
+the cut faces, measured on the owner's "Mr Beast Gaming" project: its
+"facecam" box was 797×964 px, and split screen filled its 1080×768 panel from
+the middle 59% of that box, cutting heads and chins.
+
+The facecam panel is hidden while nobody shows in the facecam for a second
+or more (`framing.facecam_gaps`, stored with the clip's plan as `cam_off`):
+during a cut-away to another shot it showed a meaningless slice of that shot
+(a tank, part of a room). A face counts only within 0.6 face heights of where
+the facecam's faces usually sit in the clip, since a face in the other shot
+can fall inside a large facecam box; gaps less than a second apart are joined,
+so the panel does not blink. Added 2026-12-08 after the Watch benchmark.
 
 - Face detection with OpenCV's YuNet model on the proxy at 2–5 fps; positions
   are smoothed into a crop path so the frame glides rather than jitters.
@@ -328,8 +399,15 @@ same subscription answered reliably and can read images, though not video. So
 planning mode, in an empty folder holding only the task and its images, and
 tries the models in `CLIPFORGE_AGY_MODELS` in order. The API-key provider is
 written to the same interface but untested. Because video cannot be sent, the
-"multimodal check" in section 3 is done on a sheet of six frames per moment
-instead of the proxy clip.
+"multimodal check" in section 3 is done on a sheet of frames per moment
+instead of the proxy clip. Since 2026-12-08 (after a benchmark against the
+Watch skill, which saw a one-second cut-away and an ELIMINATED banner that six
+even frames missed) the sheet has twelve frames in a 4×3 grid, taken by one
+FFmpeg run with one input seek per frame (`moments.sheet_times`): up to six
+just after the scene cuts inside the moment (0.4 s in, so the new shot shows),
+the rest spread evenly and kept clear of those. The task gives the time of
+each frame and asks for `on_screen`, the banners, counters and amounts shown,
+exactly as shown and never guessed; it is added to the moment's `visual` text.
 
 As built in Phase 5, `duration.py` is the Smart Duration engine. It is pure
 logic with no AI call and no video work: from a moment's picked span
@@ -337,7 +415,13 @@ logic with no AI call and no video work: from a moment's picked span
 changes and loud moments, it returns one clip, several connected parts, or a
 refusal with a reason. Words are grouped into sentences by punctuation and by
 pauses (two seconds of silence after a word with no comma counts as a full
-stop, because speech-to-text sometimes omits it). Every start and end
+stop, because speech-to-text sometimes omits it). Since 2026-12-08 the speech
+model's own line ends are kept (`Word.line_end`, from the last word of each
+transcript segment): a line end, then 0.3 s or more, then a capital letter,
+with no comma, is a full stop too. An ending whose last sentence opens with
+"And", "So", "But", "Or", "Because" or "Then" and has no written full stop
+loses 10 points: it starts a thought rather than finishing one. Both were found
+in the Watch benchmark, where a clip ran into the narrator's next line. Every start and end
 candidate is scored; a clip is valid only if it ends on a finished sentence,
 at or after the moment's payoff, with nobody talking over it, and keeps at
 least half of the moment. Parts are found by dynamic programming over
@@ -574,8 +658,106 @@ previous files of the same clip.
 `projects`, `sources` (with rights fields), `jobs`, `job_stages`,
 `transcript_segments`, `moments` (candidates with sub-scores and reasons),
 `clips` (boundaries, layout, caption preset, music, status), `renders`,
-`qc_results`, `tracks`, `settings`. API keys are stored in a local `.env`
+`qc_results`, `tracks`, `settings`. Clips also carry `story` (Story mode) and
+`title_overlay` (the opening title, 2026-12-06). API keys are stored in a local `.env`
 file outside git, never in the database or the repo.
+
+Phase 12 (Stage 2) adds `video_stats` (one row per uploaded Short per day:
+figures and, for each, its source: actual, estimated or unavailable) and
+`channel_stats` (`kind` "day" for the daily series, "totals" for a snapshot).
+Neither has a foreign key, so removing a clip never removes its figures, and
+neither is read by moment detection, scoring or the AI.
+
+**Upgrading a database.** `make_engine` first asks `pending_changes` (read
+only) whether the code has tables or columns the database lacks. If it has,
+`backup_database` copies the database into `backups/` beside it with SQLite's
+backup API (so changes still in the WAL file are included). It then checks
+the copy's row counts and integrity, and only then are the tables and nullable
+columns added. If the backup fails, the app does not start. A new database
+needs no backup.
+
+**Analytics and outreach (Phase 12).** Analytics has its own token
+(`data/analytics/token.json`, scope `yt-analytics.readonly`) beside the
+YouTube and Gmail ones, and is fetched only by the `analytics` job, which runs
+only when the owner asks. Each stage checks again that collection is on, both
+before the fetch and before storing. The outreach worker's background round
+looks up contacts, reads replies and closes stale requests; it never sends.
+`gmail.send` is reached only from the owner's Send now and Send follow-up
+requests.
+
+**As built, Phase 12 Stages 3–7.**
+- `performance.py` reads only stored figures (no Google call) for the
+  Performance page and the daily view; `monetization.py` keeps the YPP
+  thresholds as a setting with source links.
+- `rights.publish_status` is the one place that decides whether a project's
+  Shorts may be published (own; licensed or creator permission with creator
+  and evidence and not past its end date). `youtube.publish_blocker`, the
+  upload stage, scheduling and export all use it; the download gate is
+  unchanged.
+- `hooks.py` with the `hooks` job: one AI request, answers stored on the clip
+  (`clips.suggestions`, nullable JSON). Suggested edges become a moment span
+  placed by Smart Duration; using them changes the moment, and the next Cut
+  re-cuts without the AI.
+- Score models: `moments.moment_score(model, …)`. Model 1 is unchanged; model 2
+  adds payoff and dialogue (AI) and activity (`moment_quality.activity_score`,
+  from the stored motion curve). Settings `score_model` and `score_weights_v2`
+  (made once from `score_weights` × 0.85 plus the new weights, with a record
+  of what it was made from). `score_weights` is never rewritten by this.
+  Switching re-scores stored moments from their kept parts.
+- `learning.py` (pure functions over stored rows) and `/api/learning`: decision
+  records, group reports, correlations, suggestions, strategy and experiments.
+  Settings `learning_history`, `learning_explanation` and `experiments`. A
+  suggestion is applied only through `POST /api/learning/apply`, which works it
+  out again from the current figures. The `explain` job rebuilds the text and
+  refuses unless its hash matches the one the owner consented to.
+
+**As built, Phase 11 (2026-12-09).**
+- New tables `brand_profiles` (11.6) and `clip_revisions` (11.5; no foreign
+  key, so a re-cut can move a clip's history to its new id). New nullable
+  columns `clips.thumbnail` (11.4), `clips.edits` (11.5) and
+  `jobs.priority` (11.7). All added in place after the checked backup.
+- Scene understanding (`scene.py`, `api/scene.py`) reads only what the
+  framing and video-signals stages stored: face tracks and people counts from
+  the face scans, and cuts, fades and camera moves from `video_signals.json`
+  (`analysis/video_signals.py` now keeps a brightness series, fades, and
+  whole-picture shifts by phase correlation). No AI; every event says
+  `source: measured`.
+- Speaker guess: `scan_faces` also stores, per face, `mouth_motion` (mean
+  change in the lower third of the face box between samples, minus the change
+  in the upper face) as a third element of each sample in the faces file;
+  older files without it are scanned again once (`scan_has_mouth`).
+  `scene.speakers` gives each stretch of speech to the face whose mouth moved
+  most, with a confidence against the other faces and that face's quiet
+  level. `framing.speaking_boxes` turns that into one box per sample, and
+  `follow_target` uses it only when the people do not fit together; the
+  camera path records `speaker_samples`.
+- Score model v3 (`moments.py`): `V3_KEYS` = v2 plus `pace`, from
+  `moment_quality.pace_score` over the stored `video_signals.json`. Weights in
+  the `score_weights_v3` setting, made once from v2 by `load_weights_v3`;
+  `MODEL_KEYS`, `clean_for` and `load_weights_for` replace the v1/v2
+  branches in the settings and learning code. Switching to v3 calls
+  `backfill_pace` before re-scoring.
+- Emoji (`caption_emoji.py`): `pick` works on the caption lines after
+  `build_captions`, so the ASS file is untouched; `_overlays` loads the
+  pictures from `settings.emoji_dir` and `with_emoji` wraps the frame drawer
+  after the watermark (the ASS captions are drawn over the picture later by
+  FFmpeg). The emoji square is an obstacle for the opening title and the
+  watermark.
+- Captions studio and Thumbnail studio are `ClipWorkspace` in
+  `pages/ClipEditor.tsx` with a `view` of `captions` or `thumbnail`: the same
+  data and panels, fewer of them.
+- The manual edit layer (`clip_edits.py`, `api/edits.py`) is an input to the
+  existing stages, not a second render path: it sets the clip's segments, and
+  `_overlays` applies the word fixes before the captions are built and uses
+  the clip's own caption style if it has one; `plan_project_music` uses its
+  own music level; `apply_camera` puts the owner's shift and zoom on the
+  `FramePlan` (`manual_offset`, `manual_zoom`); `render_framed` blends or
+  dims the frames on each side of a join (`transition`), the sound untouched. The `edit`
+  job is cut → music → framing → captions for the named clips.
+- Thumbnails (`thumbnails.py`), brand kits (`brand.py`, a watermark placed by
+  the same obstacle check as the opening title), caption intelligence
+  (`captions.py`: masks, key words, dimmed unsure words, a phrase-timed
+  translation track) and the queue controls are described in TASKS.md.
 
 ## 12. Frontend
 
@@ -583,6 +765,15 @@ React + TypeScript + Tailwind, six pages: Dashboard, New Project, AI Analysis
 (timeline with scored moments), Clip Editor, Generated Shorts (approve, reject,
 regenerate, export), Settings. Progress arrives over a WebSocket so long jobs
 show live stage-by-stage status.
+
+Since 11.10 (2026-12-09) the navigation is grouped: Create (Overview, New
+project, Projects, Detected moments, Processing queue, Clip editor, and since
+2026-12-23 Agent Studio, described in
+[AGENT_STUDIO_ARCHITECTURE.md](AGENT_STUDIO_ARCHITECTURE.md)), Library (Music library,
+Brand kit), Publish (YouTube publishing, Performance) and Account
+(Permissions, Settings). Below the `md` breakpoint the side menu becomes a
+drawer opened from a top bar. Grid columns may shrink below their content
+(`index.css`), so long names truncate instead of widening the page.
 
 ## 13. Expected performance on this machine
 

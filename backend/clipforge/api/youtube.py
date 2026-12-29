@@ -24,7 +24,8 @@ import httpx
 from .. import schedule
 from .. import youtube as yt
 from ..context import AppContext, get_ctx
-from ..rights import PUBLISHABLE
+from ..rights import PUBLISHABLE, publish_status, rights_info
+from ..jobs.engine import ACTIVE_JOB
 from ..models import Clip, Job, Project, Setting, iso, utcnow
 from ..pipelines import YOUTUBE_DEFAULTS_KEY, youtube_defaults
 from ..schemas import project_to_dict
@@ -180,7 +181,7 @@ def set_defaults(body: Defaults, ctx: AppContext = Depends(get_ctx)) -> dict:
 
 def _busy(s, project_id: int) -> bool:
     return bool(s.scalar(select(func.count(Job.id)).where(Job.project_id == project_id,
-                                                         Job.status.in_(("queued", "running")))))
+                                                         Job.status.in_(ACTIVE_JOB))))
 
 
 @router.post("/projects/{project_id}/upload")
@@ -196,7 +197,7 @@ def upload(project_id: int, body: UploadRequest, ctx: AppContext = Depends(get_c
         if not set(body.clip_ids) <= set(clips):
             raise HTTPException(404, "Clip not found")
         for cid in body.clip_ids:
-            why = yt.publish_blocker(project.rights_status, clips[cid], body.override)
+            why = yt.publish_blocker(publish_status(project), clips[cid], body.override)
             if why:
                 raise HTTPException(409, why)
         if not (yt.load_token(ctx.settings) or {}).get("refresh_token"):
@@ -223,11 +224,12 @@ def publish(project_id: int, clip_id: int, body: PublishRequest, ctx: AppContext
         if not video.get("video_id"):
             raise HTTPException(409, "Upload this Short as private first.")
         if body.privacy != "private":
-            if project.rights_status not in PUBLISHABLE:
-                raise HTTPException(409, "Refused: the rights to this video are not confirmed, so it cannot be "
-                                         "made public or unlisted.")
+            status = publish_status(project)
+            if status not in PUBLISHABLE:
+                reason = yt.publish_refusal(status).removeprefix("Refused: ").rstrip(".")
+                raise HTTPException(409, f"Refused: {reason}, so it cannot be made public or unlisted.")
             with_override = body.override or bool(video.get("uploaded_anyway"))
-            why = yt.publish_blocker(project.rights_status, clip, with_override, youtube_defaults(s))
+            why = yt.publish_blocker(publish_status(project), clip, with_override, youtube_defaults(s))
             if why:
                 raise HTTPException(409, f"Not published. {why}")
         if body.title.strip() != (video.get("title") or "").strip():
@@ -268,7 +270,7 @@ def publish_checklist(project_id: int, clip_id: int, ctx: AppContext = Depends(g
         if project is None or clip is None or clip.project_id != project_id:
             raise HTTPException(404, "Clip not found")
         token = yt.load_token(ctx.settings) or {}
-        result = yt.shorts_checklist(project.rights_status, clip, connected=bool(token.get("refresh_token")),
+        result = yt.shorts_checklist(publish_status(project), clip, rights_info=rights_info(project), connected=bool(token.get("refresh_token")),
                                      channel=(token.get("channel") or {}).get("title"), defaults=youtube_defaults(s))
         video = clip.youtube or {}
         meta = clip.meta or {}
@@ -290,9 +292,9 @@ def send_text(project_id: int, clip_id: int, ctx: AppContext = Depends(get_ctx))
         video = clip.youtube or {}
         if not video.get("video_id"):
             raise HTTPException(409, "This Short is not on YouTube yet; its text goes with the upload.")
-        if project.rights_status not in PUBLISHABLE:
-            raise HTTPException(409, yt.RIGHTS_REFUSAL)
-        checklist = yt.shorts_checklist(project.rights_status, clip, connected=True, channel=None,
+        if publish_status(project) not in PUBLISHABLE:
+            raise HTTPException(409, yt.publish_refusal(publish_status(project)))
+        checklist = yt.shorts_checklist(publish_status(project), clip, rights_info=rights_info(project), connected=True, channel=None,
                                         defaults=youtube_defaults(s))
         bad = [i for i in checklist["items"] if i["status"] == "fail" and i["name"] in ("title", "description", "hashtags")]
         if bad:

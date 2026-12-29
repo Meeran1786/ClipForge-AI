@@ -319,7 +319,7 @@ def test_every_clip_gets_captions_and_a_vertical_preview(client, settings, sampl
     assert [ln["text"] for ln in captions["lines"]] == ["HELLO CHAT."]
     assert captions["style"]["preset"] == "viral" and captions["moved"] is None
     assert captions["position"] == cap.DEFAULT_POSITION == 60
-    assert clip["framing"]["layout"] == "full" and clip["framing"]["subject"]["kind"] == "none"
+    assert clip["framing"]["layout"] == "stacked" and clip["framing"]["subject"]["kind"] == "none"
 
     vertical = client.get(f"/api/projects/{project['id']}/clips/{clip['id']}/vertical")
     assert vertical.status_code == 200 and vertical.headers["content-type"] == "video/mp4"
@@ -358,10 +358,45 @@ def test_bad_caption_styles_are_refused_by_the_api(client):
 
 def test_presets_and_fonts_are_served(client):
     data = client.get("/api/captions/presets").json()
-    assert [p["name"] for p in data["presets"]] == ["viral", "bold", "minimal", "gaming"]
+    assert [p["name"] for p in data["presets"]] == ["viral", "bold", "minimal", "gaming", "reel", "podcast", "storytelling"]
     assert data["presets"][0]["label"] == "Viral Highlight"
     font = client.get("/api/fonts/Montserrat-ExtraBold.ttf")
     assert font.status_code == 200 and len(font.content) > 100_000
     assert client.get("/api/fonts/..%5C..%5Cclipforge.db").status_code == 404
     assert client.get("/api/fonts/secrets.txt").status_code == 404
     assert client.get("/api/system/info").json()["fonts_installed"] == 4
+
+
+# ---- Watch benchmark fixes (2026-12-08) ------------------------------------------------
+
+
+def test_a_number_the_speech_model_gave_in_two_pieces_is_one_caption_word():
+    spoken = [w(54.24, 54.4, "at"), w(54.4, 54.74, "$100", 0.75), w(54.74, 55.24, ",000"), w(55.24, 55.66, "for"),
+              w(56.0, 56.2, "50"), w(56.2, 56.3, "%."), w(57.0, 57.2, "one,"), w(57.25, 57.4, "two")]
+    words = clip_words(spoken, [(54.0, 58.0)])
+    assert [x.text for x in words] == ["at", "$100,000", "for", "50%.", "one,", "two"], "only number pieces join"
+    joined = words[1]
+    assert (joined.s, joined.e, joined.p) == (0.4, 1.24, 0.75), "spans both pieces, keeps the lower confidence"
+    result = build_captions(spoken, [[54.0, 58.0]], 4.0, CaptionStyle(words_per_line=2))
+    assert any("$100,000" in ln["text"] for ln in result.lines)
+    assert not any(ln["text"].startswith(",") for ln in result.lines), "no line starts with ',000'"
+    assert all(c.ok for c in result.checks if c.name == "every_word_once")
+
+
+def test_number_pieces_apart_in_time_or_across_a_cut_stay_apart():
+    apart = clip_words([w(1.0, 1.3, "100"), w(1.6, 1.9, ",000")], [(0.0, 3.0)])
+    assert [x.text for x in apart] == ["100", ",000"], "a pause: two things said"
+    across = clip_words([w(1.0, 1.3, "100"), w(1.3, 1.6, ",000")], [(0.0, 1.3), (1.3, 3.0)])
+    assert [x.text for x in across] == ["100", ",000"], "different kept ranges are not joined"
+
+
+def test_speech_heard_without_words_is_flagged_not_captioned():
+    spans = [[65.56, 67.27], [67.55, 68.55], [80.0, 80.5]]
+    check = cap.unworded_check(spans, [[53.0, 74.3]])
+    assert check is not None and not check.ok and check.name == "heard_speech_has_captions"
+    assert "12.6-14.3 s" in check.detail and "14.5-15.5 s" in check.detail
+    assert cap.unworded_check(spans, [[23.5, 42.7]]) is None, "nothing missing in this clip"
+    assert cap.unworded_check([[41.0, 41.6]], [[23.5, 42.7]]) is None, "under a second is a breath or a laugh"
+    # clip time follows the kept ranges: dead air removed before the stretch moves it earlier
+    later = cap.unworded_check([[20.0, 22.0]], [[0.0, 5.0], [15.0, 25.0]])
+    assert later is not None and "10.0-12.0 s" in later.detail

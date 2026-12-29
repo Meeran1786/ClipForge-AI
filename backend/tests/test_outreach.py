@@ -17,7 +17,7 @@ from clipforge import gmail, outreach
 from clipforge import youtube as yt
 from clipforge.app import create_app
 from clipforge.ingest import SourceMeta
-from clipforge.models import Project, Streamer, utcnow
+from clipforge.models import Project, Setting, Streamer, utcnow
 from clipforge.pipelines import _permission_mismatch
 
 REAL_LOOKUP = outreach.lookup  # kept before any test replaces it
@@ -136,6 +136,13 @@ def tick(client, settings, now=None) -> dict:
     return outreach.tick(settings, client.app.state.ctx.session, now=now)
 
 
+def send(client, sid: int) -> dict:
+    """The owner presses Send now: the only way a first request goes out."""
+    r = client.post(f"/api/streamers/{sid}/send")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 def streamer(client, sid: int) -> dict:
     return next(s for s in client.get("/api/streamers").json() if s["id"] == sid)
 
@@ -216,59 +223,87 @@ def test_gmail_sign_in_needs_both_send_and_read_access(client, settings, tmp_pat
     assert status["connected"] and status["address"] == OWNER
 
 
-def test_requests_go_out_a_few_at_a_time_and_spaced_apart(client, settings, profiles, fake_gmail, tmp_path):
+def test_the_background_round_never_sends_and_send_now_keeps_the_daily_limit(client, settings, profiles, fake_gmail,
+                                                                             tmp_path):
+    ids = []
     for i in range(4):
         profiles[f"s{i}"] = profile(f"s{i}", f"biz@s{i}.test")
-        client.post("/api/streamers", json={"url": f"https://www.twitch.tv/s{i}"})
+        ids.append(client.post("/api/streamers", json={"url": f"https://www.twitch.tv/s{i}"}).json()["id"])
     connect_gmail(client, settings, tmp_path)
     tick(client, settings)
-    assert fake_gmail.sent == [], "nothing goes out before the sender's name is set"
-    assert "your name" in client.get("/api/outreach").json()["last_error"]
+    r = client.post(f"/api/streamers/{ids[0]}/send")
+    assert r.status_code == 409 and "your name" in r.json()["error"], "nothing goes out before the sender's name is set"
 
-    ready(client, daily_limit=2, spacing_minutes=20)
+    ready(client, daily_limit=2)
     now = utcnow()
-    assert tick(client, settings, now)["sent"] == 1
-    assert tick(client, settings, now + timedelta(minutes=5))["sent"] == 0, "spaced out"
-    assert tick(client, settings, now + timedelta(minutes=25))["sent"] == 1
-    assert tick(client, settings, now + timedelta(hours=3))["sent"] == 0, "the daily limit holds"
-    assert tick(client, settings, now + timedelta(hours=25))["sent"] == 1
-    first = fake_gmail.sent[0]
-    assert first["to"] == "biz@s0.test" and first["from"] == f"Sam <{OWNER}>"
-    assert "S0" in first["subject"]
+    for k in range(0, 60 * 24 * 3, 30):  # three days of background rounds, every half hour
+        done = tick(client, settings, now + timedelta(minutes=k))
+        assert "sent" not in done and "followups" not in done
+    assert fake_gmail.sent == [], "the background round never sends"
+    assert all(streamer(client, sid)["status"] == "queued" for sid in ids)
+    assert "Send now" in streamer(client, ids[0])["status_detail"]
 
-    sid = next(s["id"] for s in client.get("/api/streamers").json() if s["handle"] == "s3")
-    r = client.post(f"/api/streamers/{sid}/send")
+    first = send(client, ids[0])
+    assert first["status"] == "sent" and fake_gmail.sent[0]["to"] == "biz@s0.test"
+    assert fake_gmail.sent[0]["from"] == f"Sam <{OWNER}>" and "S0" in fake_gmail.sent[0]["subject"]
+    send(client, ids[1])
+    r = client.post(f"/api/streamers/{ids[2]}/send")
     assert r.status_code == 409 and "limit" in r.json()["error"], "Send now still respects the daily limit"
-    assert "first" in r.json()["error"], "but the request is put at the front of the queue"
-    assert tick(client, settings, now + timedelta(hours=50))["sent"] == 1
-    assert fake_gmail.sent[-1]["to"] == "biz@s3.test", "s3 jumped ahead of s2"
+    assert len(fake_gmail.sent) == 2
 
 
-def test_turning_automatic_sending_off_keeps_requests_waiting(client, settings, profiles, fake_gmail, tmp_path):
+def test_an_old_automatic_sending_setting_sends_nothing_and_is_kept(client, settings, profiles, fake_gmail, tmp_path):
     profiles["a"] = profile("a", "biz@a.test")
     connect_gmail(client, settings, tmp_path)
-    ready(client, auto_send=False)
+    ready(client)
+    with client.app.state.ctx.session() as s:  # as saved by a version before 2026-12-08
+        row = s.get(Setting, outreach.SETTINGS_KEY)
+        row.value = {**row.value, "auto_send": True}
+        s.commit()
     sid = client.post("/api/streamers", json={"url": "https://www.twitch.tv/a"}).json()["id"]
+    for k in range(5):
+        tick(client, settings, utcnow() + timedelta(hours=k))
+    assert fake_gmail.sent == [] and streamer(client, sid)["status"] == "queued"
+    assert "auto_send" not in client.get("/api/outreach").json()["settings"]
+    ready(client, auto_send=True, daily_limit=3)  # an old dashboard sending the field: ignored
+    with client.app.state.ctx.session() as s:
+        saved = s.get(Setting, outreach.SETTINGS_KEY).value
+    assert saved["auto_send"] is True and saved["daily_limit"] == 3, "the old value is kept as it was, unread"
     tick(client, settings)
-    tick(client, settings)
-    assert fake_gmail.sent == [] and "off" in streamer(client, sid)["status_detail"]
-    assert client.post(f"/api/streamers/{sid}/send").json()["status"] == "sent"
-    assert len(fake_gmail.sent) == 1
+    assert fake_gmail.sent == []
+    assert send(client, sid)["status"] == "sent" and len(fake_gmail.sent) == 1
 
 
-def test_one_follow_up_then_closed_and_silence_is_never_permission(client, settings, profiles, fake_gmail, tmp_path):
+def test_a_follow_up_is_only_pointed_out_then_sent_once_by_the_owner(client, settings, profiles, fake_gmail, tmp_path):
     profiles["slow"] = profile("slow", "biz@slow.test")
     connect_gmail(client, settings, tmp_path)
     ready(client)
     sid = client.post("/api/streamers", json={"url": "https://www.twitch.tv/slow"}).json()["id"]
+    tick(client, settings)
+    send(client, sid)
+    r = client.post(f"/api/streamers/{sid}/followup")
+    assert r.status_code == 409 and "7 days" in r.json()["error"], "not before it is due"
     t0 = utcnow()
-    tick(client, settings, t0)
-    assert tick(client, settings, t0 + timedelta(days=3))["followups"] == 0
-    assert tick(client, settings, t0 + timedelta(days=8))["followups"] == 1
+    assert tick(client, settings, t0 + timedelta(days=3))["followups_due"] == 0
+    assert tick(client, settings, t0 + timedelta(days=8))["followups_due"] == 1, "pointed out once"
+    for days in (9, 20, 40):
+        assert tick(client, settings, t0 + timedelta(days=days))["followups_due"] == 0
+    assert len(fake_gmail.sent) == 1, "a due follow-up is never sent by the background round"
+    with client.app.state.ctx.session() as s:  # a week has passed
+        st = s.get(Streamer, sid)
+        st.sent_at = st.sent_at - timedelta(days=8)
+        s.commit()
+    shown = streamer(client, sid)
+    assert shown["followup_due"] and shown["status"] == "sent"
+    tick(client, settings)
+    assert "press Send follow-up" in streamer(client, sid)["status_detail"]
+    after = client.post(f"/api/streamers/{sid}/followup").json()
+    assert after["status"] == "followed_up" and not after["followup_due"]
     follow = fake_gmail.sent[1]
     assert follow["thread"] == fake_gmail.sent[0]["thread"] and follow["in_reply_to"] == fake_gmail.sent[0]["message_id"]
     assert follow["subject"].startswith("Re: ")
-    tick(client, settings, t0 + timedelta(days=30))
+    assert client.post(f"/api/streamers/{sid}/followup").status_code == 409, "only one follow-up"
+    tick(client, settings, utcnow() + timedelta(days=30))
     st = streamer(client, sid)
     assert st["status"] == "no_reply" and len(fake_gmail.sent) == 2
     r = client.post("/api/projects", json={"source": "url", "url": "https://www.twitch.tv/slow"})
@@ -282,6 +317,7 @@ def test_a_reply_is_noticed_and_kept_as_evidence(client, settings, profiles, fak
     sid = client.post("/api/streamers", json={"url": "https://www.twitch.tv/goodstreamer"}).json()["id"]
     t0 = utcnow()
     tick(client, settings, t0)
+    send(client, sid)
     thread = fake_gmail.sent[0]["thread"]
     fake_gmail.reply(thread, "Manager <biz@good.test>",
                      "Sure, go ahead! Credit us and no monetising please.\n\nOn Tue, Sam wrote:\n> Hi GoodStreamer team")
@@ -291,7 +327,8 @@ def test_a_reply_is_noticed_and_kept_as_evidence(client, settings, profiles, fak
     record = json.loads((settings.data_dir / "permissions" / f"streamer_{sid}.json").read_text(encoding="utf-8"))
     assert record["reply"]["from"] == "Manager <biz@good.test>" and record["asked"]["to"] == "biz@good.test"
     assert record["decision"] is None, "a reply is not a decision: the owner reads it and decides"
-    assert tick(client, settings, t0 + timedelta(days=9))["followups"] == 0, "no follow-up after a reply"
+    assert tick(client, settings, t0 + timedelta(days=9))["followups_due"] == 0, "no follow-up after a reply"
+    assert not streamer(client, sid)["followup_due"] and len(fake_gmail.sent) == 1
 
 
 def test_approval_fills_in_permission_for_that_streamers_videos_only(client, settings, profiles, fake_gmail, tmp_path):
@@ -301,6 +338,7 @@ def test_approval_fills_in_permission_for_that_streamers_videos_only(client, set
     sid = client.post("/api/streamers", json={"url": "https://www.twitch.tv/goodstreamer"}).json()["id"]
     t0 = utcnow()
     tick(client, settings, t0)
+    send(client, sid)
     fake_gmail.reply(fake_gmail.sent[0]["thread"], "biz@good.test", "Yes, credit us.")
     tick(client, settings, t0 + timedelta(minutes=30))
     st = client.post(f"/api/streamers/{sid}/approve", json={"conditions": "Credit on screen"}).json()
@@ -324,8 +362,16 @@ def test_approval_fills_in_permission_for_that_streamers_videos_only(client, set
                          licence=None, webpage_url=None)
         assert "not from GoodStreamer" in _permission_mismatch(s, project, bad)
 
+    with client.app.state.ctx.session() as s:
+        linked = Project(title="linked", source_kind="twitch", rights_status="creator_permission", creator="GoodStreamer",
+                         rights_note="Permissions #1", permission_id=sid)
+        s.add(linked)
+        s.commit()
+        linked_id = linked.id
     client.post(f"/api/streamers/{sid}/decline", json={})
-    assert client.get(f"/api/projects/{p['id']}").json()["rights_status"] == "unverified", "a later no withdraws it"
+    after = client.get(f"/api/projects/{linked_id}").json()
+    assert after["rights_status"] == "not_authorized", "a later no withdraws it"
+    assert after["publish_status"] == "not_authorized" and "withdrawn" in after["rights_note"]
 
 
 def test_a_video_from_someone_else_is_not_downloaded_under_a_streamers_permission(client, settings, fake_sources):
@@ -364,6 +410,7 @@ def test_a_bounced_or_refusing_address_is_never_written_to_again(client, setting
     a = client.post("/api/streamers", json={"url": "https://www.twitch.tv/one"}).json()["id"]
     t0 = utcnow()
     tick(client, settings, t0)
+    send(client, a)
     fake_gmail.reply(fake_gmail.sent[0]["thread"], "Mail Delivery Subsystem <mailer-daemon@googlemail.com>",
                      "Address not found", subject="Delivery Status Notification (Failure)")
     tick(client, settings, t0 + timedelta(minutes=30))
@@ -371,6 +418,7 @@ def test_a_bounced_or_refusing_address_is_never_written_to_again(client, setting
     b = client.post("/api/streamers", json={"url": "https://www.twitch.tv/two"}).json()["id"]
     tick(client, settings, t0 + timedelta(hours=2))
     assert streamer(client, b)["status"] == "paused" and len(fake_gmail.sent) == 1
+    assert client.post(f"/api/streamers/{b}/send").status_code == 409, "not even by hand"
 
 
 def test_a_gmail_outage_is_reported_and_the_request_waits(client, settings, profiles, fake_gmail, tmp_path):
@@ -378,12 +426,15 @@ def test_a_gmail_outage_is_reported_and_the_request_waits(client, settings, prof
     connect_gmail(client, settings, tmp_path)
     ready(client)
     sid = client.post("/api/streamers", json={"url": "https://www.twitch.tv/a"}).json()["id"]
+    tick(client, settings)
     fake_gmail.fail_send = True
-    done = tick(client, settings)
-    assert done["error"] and streamer(client, sid)["status"] == "queued"
-    assert "backend error" in client.get("/api/outreach").json()["last_error"]
+    r = client.post(f"/api/streamers/{sid}/send")
+    assert r.status_code == 502 and "backend error" in r.json()["error"]
+    assert streamer(client, sid)["status"] == "queued"
     fake_gmail.fail_send = False
-    assert tick(client, settings, utcnow() + timedelta(minutes=1))["sent"] == 1
+    tick(client, settings, utcnow() + timedelta(minutes=1))
+    assert fake_gmail.sent == [], "the request waits for the owner; nothing is retried on its own"
+    assert send(client, sid)["status"] == "sent"
 
 
 def test_the_template_preview_and_unknown_fields(client):

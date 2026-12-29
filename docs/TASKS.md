@@ -36,14 +36,184 @@ Shorts only.
         understanding is 11.2);
       - picture quality and the context check are unproven on poor footage;
       - nothing has run on real stream or game footage yet.
-- [ ] 11.2 Scene understanding
-- [ ] 11.3 Caption intelligence
-- [ ] 11.4 Title, description and thumbnail studio
-- [ ] 11.5 Manual clip editor
-- [ ] 11.6 Creator brand kit
-- [ ] 11.7 Batch processing
-- [ ] 11.8 Performance feedback loop
-- [ ] 11.10 Unified creator studio
+- [~] 11.2 Scene understanding (2026-12-09), from local measurement only (no
+      AI). People: the framing face scan is followed sample to sample as tracks
+      (closest to where each face was heading, so two faces that cross keep
+      their own track; a missed sample does not split one), and the number of
+      people on screen over time (one-sample blips smoothed). Transitions: hard
+      cuts as before, plus fades to and from black (a steady 0.5–2 s change in
+      brightness) and sudden camera moves (phase correlation on the 64×36
+      frames, counted only when the shift explains most of the change between
+      frames, so movement inside a still shot is not a camera move). Each event
+      has `source: measured` and a confidence. `GET /api/projects/{id}/scene`,
+      `analysis.scene`, `clips.framing.tracks`; the analysis timeline draws
+      fades and camera moves, and the Clip editor's Framing section lists
+      people and the clip's transitions. Tests: `test_scene.py` (5: crossing
+      faces, a missed sample, fades from brightness, generated fades and a pan,
+      a busy still shot that is not a pan, the API); framing and analysis
+      tests still pass. Checked on Tears of Steel: 9 fades and 14 camera moves
+      in 12 minutes; spot-checked frames were real fades and tilts. Not built:
+      AI frame events (explosion, win, celebration...) and the AI vision
+      provider (framing must not call the AI, and the AI layer takes no
+      images); moments use the new events only under score model 3 (below).
+      The speaker guess was
+      added the same day (below). Videos analysed
+      before this have no fades or camera moves until "Run analysis again"
+      (which also asks the AI to pick moments again).
+- [x] 11.2 Speaker guess (2026-12-09). The face scan now also measures, per
+      face, how much the mouth (lower third of the face box) changed since the
+      previous sample beyond the change in the upper face, so a moving head or
+      a change of light is not counted. During each stretch of speech (word
+      timings, words under 0.6 s apart joined) the face whose mouth moved most
+      is the guess, with a confidence against the other faces and against the
+      same face when nobody speaks; under 0.3 it is "unclear", and speech with
+      no moving mouth (a voice off screen) goes to nobody. Shown in the Clip
+      editor's Framing section ("the face on the left 60% of the speech") and
+      in `GET /api/projects/{id}/scene`. As approved in the plan (2.7), it is
+      used for one thing only: when two people do not fit in the frame
+      together, the camera goes to whoever seems to be speaking. Measured, no
+      AI, voices are not recognised. Scans stored before this are read again
+      once, when the clip is next framed. Tests (`test_scene.py`, 3): a
+      generated video of two "faces" whose mouths open in turn while the right
+      head also brightens and darkens (the brightening is not counted; each
+      stretch goes to the right face); the "cannot tell" cases; and the
+      camera moving to the second speaker.
+- [x] Score model 3 with "pace" (owner-approved 2026-12-09). Model 2 plus
+      one measured part: how often the picture changes in the moment (hard
+      cuts, fades, sudden camera moves) against the rest of the video,
+      5 + 2.5·log2((changes + ½) ÷ (expected + ½)), 0–10, a supporting part
+      (3%). Model 3's weights are made once from the owner's model 2 weights
+      (each × 0.97, plus pace 0.03) and stored with a record of how; model 1
+      and 2 weights are never changed, and model 1 stays in use until the
+      owner switches in Settings. Switching measures pace for stored moments
+      from the saved video signals (no AI, nothing re-read); a video analysed
+      before fades and camera moves existed leaves pace out (never zero).
+      Switching back restores the earlier scores exactly. Tests
+      (`test_pace_and_emoji.py`, 3): the formula, weights made from an edited
+      model 2 set without touching it, and switching there and back through
+      the app with the AI never asked.
+- [x] Emoji beside captions (owner-approved 2026-12-09). A caption style
+      option, off by default ("Emoji above the captions"). Code picks the
+      emoji from a fixed list of 44 (for example "money" 💰, "winning" 🏆,
+      "funny" 😂) when a listed word is said: one per caption line at most,
+      two seconds apart, shown at least 0.8 s, drawn as a picture centred
+      just above the line by the frame compositor. The words, the subtitle
+      file and every caption check are unchanged. The pictures are Google's
+      Noto Emoji (the ones Android phones show; Apple's are not licensed
+      for videos), 128 px PNGs in `tools\emoji` (not in git; source and
+      licence there). A missing picture is skipped and reported. The Captions
+      section lists which emoji show and when. Tests (4): choice and spacing,
+      the words unchanged, drawing only while shown and skipping a missing
+      picture, the installed pictures covering the list. Checked on the test
+      project's render: 🏆 and 💰 on "winning" and "money", above the line.
+      Not done: emoji are not placed clear of faces.
+- [x] 11.3 Caption intelligence (2026-12-09). Presets Podcast and
+      Storytelling. Caption style options: mask swear words (first letter kept,
+      "f***"; word count and timing unchanged; flagged in the caption checks),
+      show unsure words fainter, and use a translated track. Key words: the
+      owner picks them in the Clip editor (typed, or from "Suggest hooks",
+      which now proposes up to 4); only words said in the clip are kept and
+      they are drawn in the emphasis colour; re-captioning only, no AI.
+      Translation: "Translate" in the Clip editor sends that clip's caption
+      lines with the owner's consent (one AI request, its own job); the
+      translation is stored beside the original, phrase-timed to the original
+      lines, burned in only when the style asks, never mixed with the original,
+      and the original is shown if it no longer matches the lines. Tests:
+      `test_caption_intelligence.py` (6); Phase 6 caption tests still pass.
+      Emoji were added later (below); "emotion" punch beyond the existing shouted-word colour; the
+      translation label is in the caption checks, not on screen.
+- [x] 11.4 Title, description and thumbnail studio (2026-12-09).
+      Thumbnails (Clip editor → Thumbnail): 12 real frames of the final Short,
+      ranked by measured sharpness, light, face size and no caption or opening
+      title on screen (no AI, nothing generated); the owner picks one, adds
+      optional words, font, colour and the project's logo; FFmpeg draws it at
+      1280×720 and 1080×1920, under 2 MB; both go into the export folder;
+      "Send to YouTube" calls `thumbnails.set` once for an uploaded Short and
+      shows a refusal without retrying. Titles: "Suggest hooks" now offers 5
+      titles, and every AI title (the main one too) is checked against the
+      clip: numbers and names not said in it (or in the source title) are
+      refused with the reason, the main title falling back to a plain one.
+      Tests: `test_thumbnails.py` (6) and 2 in `test_hooks.py`. Browser check
+      on Tears of Steel. Not done: eyes-open (YuNet gives eye positions only);
+      pinned-comment options stay one; names are not checked in a title
+      written in Title Case.
+- [~] 11.5 Manual clip editor (2026-12-09). Clip editor → Edit the cut:
+      move the start and end (number boxes, ±0.1 s, or click a word to start
+      before it or end after it). Each change is checked by the Smart Duration
+      rules: inside a word or mid-sentence needs "Cut here anyway", which is
+      recorded with the clip; under 3 s, over 180 s or past the video's end
+      is never saved. Caption words can be fixed one for one: each keeps its
+      timing, is shown as changed by the owner (`captions.edited_words`, heard
+      and shown), and cannot add or drop a word. Every save and restore is a
+      revision (`clip_revisions`); the AI's cut is the first and is restored
+      exactly. The edit layer (`clips.edits`) sets the clip's segments, and
+      the "edit" job runs the usual cut, music, framing and caption stages, so
+      the final render and quality checks are the same as for any clip.
+      Re-cutting the project keeps the edits on the same moment and part
+      (their history moves with them); if the moment is no longer picked the
+      job says so and the revisions stay saved. Tests: `test_clip_edits.py`
+      (4: word edges, dead-air ranges and word fixes, a corrupt layer, and the
+      whole flow through the app, including the override record, revisions,
+      restore, re-cut, the final render's checks and the source file's hash).
+      Checked in the browser on Tears of Steel: a mid-sentence end flagged,
+      a sentence-end cut and one word fix saved and rendered. Also (added the same
+      day): a clip can have its own caption style and its own music level
+      (dB under speech) instead of the project's; saving only those does not
+      check the cut again. Later the same day, at the owner's request
+      and not tested by Claude (the owner tests them): the clip's own camera
+      (move left/right and up/down, extra zoom up to 2.5×, push-in on or off;
+      moving and zooming apply to the Full screen and Reaction layouts) and
+      what the picture does where the pieces join (straight cut, a 0.5 s
+      crossfade, or a dip to black). Transitions change the picture only: the
+      sound stays a straight cut, because the clip's own sound is never
+      processed, and the clip keeps its length and caption timing.
+- [x] 11.6 Creator brand kit (2026-12-09). Settings → Brand kits: profiles
+      (new `brand_profiles` table) with creator name, caption style, font and
+      colours, layout, a tone for the AI's titles, thumbnail font and colour,
+      and a logo watermark (corner, opacity, height). Logos are checked (PNG,
+      JPG or WebP that decodes, at most 5 MB) and kept in `data\brand\<id>`.
+      A project picks one under its clip settings: that copies the caption look
+      and layout into its options (still editable) and sets
+      `brand_profile_id`; the render then adds the watermark in a corner clear
+      of faces (every sampled frame), captions, PART label, credit, Story items
+      and the opening title for the whole clip, moving to the next clear corner
+      or leaving it off with the reason (`final.watermark`). No bottom-right
+      corner (YouTube's buttons). Deleting a profile in use asks first and
+      clears it from those projects. Tests: `test_brand.py` (6), including a
+      real final render with and without a profile. Browser check: profile
+      made in Settings, picked on New project. Not done: default music moods
+      (music has no per-project mood option).
+- [x] 11.7 Batch processing (2026-12-09). One worker still runs one job at a
+      time. Jobs have a priority (Move up) and show their place in line; Pause
+      stops a job at the next stage and Resume carries on without redoing a
+      stage (a paused job stays paused after a restart). A heavy job does not
+      start with under 3 GB free on the data drive, and says why. A second
+      project from the same video (same file by size and first/last MB, or the
+      same YouTube or Twitch video id) asks first, with "Add anyway". New
+      project takes several links or files, one per line (up to 20), each its
+      own project with the same rights and options. Tests: `test_batch.py` (7).
+      Checked in the browser: two files added at once, paused, resumed, repeat
+      refused. Not done: pausing inside a stage (transcription pauses after it
+      finishes), and no separate queue page (the queue shows in each job panel).
+- [x] 11.8 Performance feedback loop: built as Phase 12 (see PHASE12_PLAN.md).
+- [~] 11.10 Unified creator studio (2026-12-09). The navigation is grouped:
+      Create (Overview, New project, Projects, Detected moments, Processing
+      queue, Clip editor), Library (Music library, Brand kit), Publish (YouTube
+      publishing, Performance), Account (Permissions, Settings). New pages:
+      Processing queue (every job across projects, with pause, move up and
+      cancel; recent finished jobs), Music library and Brand kit (moved out of
+      Settings, which is slimmer). Renamed: Dashboard → Overview, AI analysis
+      → Projects, Generated Shorts → YouTube publishing. On a phone the menu
+      opens from a button at the top. Checked at 375 px: no page scrolls
+      sideways (fixed: grid columns that would not shrink, a long FFmpeg path,
+      the brand row's buttons, section headers that did not wrap). A Detected
+      moments page (pick a project; the same panel as on the project page,
+      with its video) was added the same day. Captions studio (`/captions`)
+      and Thumbnail studio (`/thumbnails`) were then made their own pages:
+      the same project and clip picker as the Clip editor, showing only the
+      caption panels (style, key words and translation, checks, lines; word fixes stay in the Clip editor's Edit the cut) or the title and
+      thumbnail panels, with links to the same clip in the other pages. The
+      Clip editor still has everything.
 
 ## Shorts quality and growth (requested 2026-11-18)
 
@@ -71,6 +241,39 @@ request for 2 Shorts a day for US, UK, Australian and Indian viewers.
       07:30 and 21:30 IST (see README for why), category Entertainment.
 - [x] **Permissions page** (`outreach.py`, `gmail.py`): streamer permission
       requests from the owner's Gmail, replies tracked, approval by the owner.
+      Since 2026-12-08 (Phase 12, Stage 2) every email, follow-ups included,
+      goes only when the owner presses Send; the background round sends nothing
+      and a stored `auto_send` is ignored.
+- [x] **Opening title** (`title_overlay.py`, `api/title.py`, Clip editor →
+      Opening title), added 2026-12-06: an optional title and subtitle on each
+      Short for its first 3 s (0.5–10 s). It has font, size, colours, outline,
+      shadow, a box or band behind it, an accent bar, top / centre / bottom,
+      entry (pop, fade, slide) and exit (fade, slide) animations, an optional
+      logo, and four presets. It is burned in by libass with the captions; the
+      logo is drawn by the frame compositor. It is placed clear of the captions,
+      the PART label, the credit, story items, YouTube's buttons and title area,
+      and faces where a spot exists; when it is moved or shrunk, the editor says
+      why. The live preview is a still from the same code as the render. Tested:
+      17 automated tests (including an end-to-end render), and finals rendered on
+      a facecam gaming composite, Tears of Steel and a third project, all
+      1080×1920 with matching sound and picture length. Not done: it does not see
+      a game's HUD or in-game text.
+- [x] **Whole picture, stacked layout** (`framing.stacked_regions`), added
+      2026-12-07 after the owner's reference reel and faces cut by split
+      screen: the whole facecam on top, the whole landscape picture below at
+      full width, a blurred copy behind, captions on the blur. The automatic
+      choice for landscape videos. "Reel" caption style and title preset go
+      with it. Checked on frames of the owner's Mr Beast Gaming project, where
+      split screen had cut heads and chins; tests check nothing is cropped.
+      Since 2026-12-08 the facecam panel is hidden during cut-aways with nobody
+      in the facecam (`framing.facecam_gaps`).
+- [x] **Fixes from the Watch benchmark** (2026-12-08): number pieces joined in
+      captions ("$100,000"); speech heard with no words flagged by the caption
+      check (`heard_speech_has_captions`), never captioned by guess; the speech
+      model's line breaks used as sentence ends in Smart Duration, and no clip
+      ending on an "And …" line; twelve-frame, cut-aware picture-check sheets
+      that also read on-screen text. Checked on the benchmark video (Mr Beast
+      Gaming copy) and by new tests; see PROJECT_STATUS.md.
 - [ ] Audio re-check of uncertain caption words and hand correction (11.3/11.5).
 - [ ] Clip editor: start/end, zoom and framing adjustments, revisions (11.5).
 - [ ] Gaming HUD safe regions; scene understanding (11.2).
@@ -253,3 +456,49 @@ under 30 setting combinations checked against real word timings.
 - Checked on one synthetic spoken video. Not yet run on real stream footage.
 - In Smart mode a part can exceed the tolerance when a moment needs more
   parts than the maximum allows. The clip says so in its reasons.
+
+## Phase 12 — Performance Intelligence (plan: [PHASE12_PLAN.md](PHASE12_PLAN.md))
+
+- [x] **Outreach is manual only** (Stage 2): no background sending, no
+      scheduled follow-up; a due follow-up is pointed out with a Send button.
+- [~] **Analytics foundation** (`analytics.py`, `api/analytics.py`, Stage 2):
+      separate read-only consent, collection off by default, one batched query
+      per 200 Shorts plus channel series and totals, once a day unless
+      refreshed, resumable job, per-figure source tags, delete-all. Built and
+      tested against a stand-in; not yet tried against the owner's real
+      channel, and there is no dashboard page yet (Stage 3).
+- [x] **Backup before a schema change** (`db.backup_database`): automatic,
+      WAL included, checked by row counts and integrity before the upgrade.
+- [~] **Performance page** (Stage 3): built and checked with made-up figures
+      on the test server; waits for real figures from the owner's channel.
+- [x] **Monetization tracker** (Stage 4): thresholds as settings with source
+      links and "last checked", progress and daily figures needed.
+- [x] **Rights states** (Stage 4): pending, not authorised, valid until,
+      conditions; publishing refused in the API, upload stage, scheduling and
+      export.
+- [x] **Today** (Stage 4): the daily view on the Dashboard.
+- [x] **Suggest hooks** (Stage 5): hooks, titles, caption ideas, story and
+      edges; one AI request per press; nothing applied by itself.
+- [~] **Score model 2** (Stage 5): built and tested; model 1 stays the
+      default. The benchmark covers activity only; payoff and dialogue need a
+      run with the AI, which the owner decides.
+- [x] **Learning loop** (Stage 6): decision records, group reports,
+      correlations, suggestions, history with revert.
+- [~] **Explain Performance** (Stage 6): consent preview and request built and
+      tested with the stand-in AI; not tried with the real provider.
+- [x] **Strategy and experiments** (Stage 7).
+- [x] **First-3-second retention** (2026-12-08): one `audienceWatchRatio` query
+      per Short with views, read at 3 s into the Short; shown per Short, as a
+      card, and as a learning figure. Tested against the stand-in API.
+- [x] **Why the subscriber total is missing**: shown under Channel (not
+      connected or expired, hidden by the channel, or no channel).
+
+## Agent Studio (requested 2026-12-23; design: [AGENT_STUDIO_ARCHITECTURE.md](AGENT_STUDIO_ARCHITECTURE.md))
+
+- [x] **A1, A2 — timeline**: checked operations, undo and redo, pieces in any order, a join and camera per piece.
+- [x] **A3 — Director**: one AI request turns an instruction into a proposed edit, which the owner applies.
+- [x] **A4 — Agent Studio page**: plan, timeline editing, draft preview, agent cards from the real job stages.
+- [x] **A5 — one instruction to a finished Short**: rendered, checked and measured; waits for the owner's approval.
+- [x] **A6 — moving zooms, effects, animated text**, and five ways for captions to come in.
+- [x] **A7 — colour** for the whole clip or one piece.
+- [ ] **Wide and square output:** wait for the owner's decision (D3).

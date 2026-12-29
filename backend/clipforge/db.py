@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import Engine, create_engine, event, inspect, text
@@ -10,8 +13,68 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .models import Base
 
+log = logging.getLogger(__name__)
+
+
+def pending_changes(db_path: Path) -> list[str]:
+    """Tables and columns the code has that an existing database lacks (read only; changes nothing).
+    A database that does not exist yet, or has no tables, needs no backup and gives []."""
+    if not Path(db_path).is_file():
+        return []
+    con = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not tables:
+            return []
+        out = []
+        for table in Base.metadata.sorted_tables:
+            if table.name not in tables:
+                out.append(table.name)
+                continue
+            have = {r[1] for r in con.execute(f'PRAGMA table_info("{table.name}")')}
+            out += [f"{table.name}.{c.name}" for c in table.columns if c.name not in have]
+        return out
+    finally:
+        con.close()
+
+
+def backup_database(db_path: Path, label: str = "backup") -> Path:
+    """A complete copy of the database in `backups/` beside it, taken with SQLite's own backup API, so
+    changes still in the WAL file are included. The copy is checked (integrity and row counts) before
+    it is trusted; a bad copy raises and nothing else happens."""
+    db_path = Path(db_path)
+    dest_dir = db_path.parent / "backups"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{db_path.stem}-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{label}.db"
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = dest.with_name(f"{dest.stem}-{n}.db")
+    src = sqlite3.connect(str(db_path), timeout=30)
+    dst = sqlite3.connect(str(dest))
+    try:
+        src.backup(dst)
+        tables = [r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        for t in tables:
+            a = src.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+            b = dst.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+            if a != b:
+                raise RuntimeError(f"Backup of {db_path} is incomplete ({t}: {b} of {a} rows); nothing was changed.")
+        if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError(f"Backup of {db_path} failed its integrity check; nothing was changed.")
+    finally:
+        dst.close()
+        src.close()
+    return dest
+
 
 def make_engine(db_path: Path) -> Engine:
+    # Before the schema of an existing database is changed, a checked backup is taken; if that fails,
+    # the app does not start rather than change an unbacked-up database.
+    changes = pending_changes(db_path)
+    if changes:
+        dest = backup_database(db_path, "before-upgrade")
+        log.info("Database backed up to %s before adding: %s", dest, ", ".join(changes))
     engine = create_engine(
         URL.create("sqlite", database=str(db_path)),
         connect_args={"check_same_thread": False, "timeout": 30},
