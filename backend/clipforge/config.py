@@ -53,6 +53,8 @@ class Settings(BaseSettings):
 
     # Permission requests: how often the background sender looks for work (0 = off).
     outreach_interval_seconds: int = 30
+    # Linked accounts: how often to look for a Short whose posting time has come (0 = off).
+    posting_interval_seconds: int = 15
 
     fonts_dir: Path = REPO_ROOT / "tools" / "fonts"
     emoji_dir: Path = REPO_ROOT / "tools" / "emoji"  # Noto Emoji pictures for emoji beside captions
@@ -77,6 +79,11 @@ class Settings(BaseSettings):
     def youtube_dir(self) -> Path:
         """The owner's OAuth client file and channel token (never in git)."""
         return self.data_dir / "youtube"
+
+    @property
+    def accounts_dir(self) -> Path:
+        """Linked accounts' tokens and the owner's Meta and LinkedIn app keys (never in git)."""
+        return self.data_dir / "accounts"
 
     @property
     def music_dir(self) -> Path:

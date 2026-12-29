@@ -524,6 +524,18 @@ credit, music licence, kids declaration, channel). `publish_blocker` is that
 checklist without the channel item, so the dashboard's checklist, the upload
 endpoint, the upload stage and the publish step cannot disagree. Only the
 quality item can be passed with "anyway".
+
+Linked accounts (added 2026-12-29; `accounts.py`, `posting.py`,
+`api/accounts.py`): `social_accounts` holds any number of accounts per
+platform, and `social_posts` one row per Short and account. Tokens are files
+in `data\accounts`. Additional YouTube channels reuse `youtube.py` through
+`accounts.ChannelSettings`, which only swaps the token file. A thread of its
+own sends what is due, so a render does not delay a post; each step is saved
+so a restart carries on. A post is tied to the render the owner agreed to and
+is not sent if the Short was rendered again. If the answer to the step that
+makes a post public is lost, Instagram is asked whether it is out; LinkedIn
+cannot say, so the post is marked failed for the owner to check.
+
 - The app shows YouTube's reused-content risk plainly and never states that
   editing makes footage fair use or that monetisation is guaranteed.
 

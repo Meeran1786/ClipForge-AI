@@ -1,0 +1,409 @@
+"""Sending Shorts to the owner's linked accounts (accounts.py), now or at a chosen time.
+
+* A post exists only because the owner confirmed it: this Short, this text, these accounts, this time. The rights
+  and the Shorts checklist are checked when it is made and again right before anything is sent. A Short rendered
+  again since then is not sent: that is not the video the owner agreed to.
+* An additional YouTube channel gets the video straight away, private and with its publish time; YouTube makes it
+  public then, even when this computer is off.
+* Instagram and LinkedIn have no such thing for apps: ClipForge sends the video when the time comes, so it has to
+  be running. A post more than LATE_HOURS late is marked missed and waits for the owner.
+* Sending happens in small steps that are saved, in a thread of its own, so a long render does not delay a post
+  and a restart carries on. The step that makes a post public is never repeated when its outcome is unknown.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from sqlalchemy import and_, or_, select, update
+
+from . import accounts as acc
+from . import schedule
+from . import youtube as yt
+from .accounts import META_API, AccountError, Refused, SignInNeeded, linkedin_json, meta_json
+from .models import Clip, Project, SocialAccount, SocialPost, iso, utcnow
+from .rights import publish_status
+
+log = logging.getLogger("clipforge.posting")
+
+LINKEDIN_API = "https://api.linkedin.com/rest"
+LINKEDIN_VERSION = "202611"
+
+LATE_HOURS = 2
+RETRY_MINUTES = (1, 2, 5, 10)  # after a dropped connection or a busy platform; then it is given up
+PROCESSING_MINUTES = 30  # how long a platform may take over a video it has received
+LIVE = ("scheduled", "sending", "set", "posted")  # a Short goes to an account once
+
+# The platforms' limits for a video post, kept in one place because they change them.
+LIMITS = {
+    "instagram": {"text": 2200, "hashtags": 30, "mentions": 20, "seconds": (3, 15 * 60), "bytes": 300_000_000},
+    "linkedin": {"text": 3000, "seconds": (3, 30 * 60), "bytes": 500_000_000},
+}
+
+
+# ---- what may be posted ------------------------------------------------------------------------------
+
+
+def default_text(clip: Clip) -> str:
+    """The Short's title and description as a caption, credit lines included, without #Shorts."""
+    meta = clip.meta or {}
+    text = "\n\n".join(x for x in ((meta.get("title") or "").strip(), (meta.get("description") or "").strip()) if x)
+    return re.sub(r"[ \t]*#shorts\b", "", text, flags=re.I).strip()
+
+
+def text_problem(platform: str, text: str) -> str | None:
+    limits = LIMITS.get(platform)
+    if not limits:
+        return None  # YouTube takes the Short's own title and description, which its checklist checks
+    name = acc.PLATFORMS[platform]
+    if len(text) > limits["text"]:
+        return f"The text is {len(text)} characters; {name} allows {limits['text']}."
+    tags = len(re.findall(r"(?<![\w&])#\w+", text))
+    if tags > limits.get("hashtags", tags):
+        return f"The text has {tags} hashtags; {name} allows {limits['hashtags']}."
+    names = len(re.findall(r"(?<!\w)@\w+", text))
+    if names > limits.get("mentions", names):
+        return f"The text mentions {names} accounts; {name} allows {limits['mentions']}."
+    return None
+
+
+def file_problem(platform: str, final: dict[str, Any]) -> str | None:
+    limits = LIMITS.get(platform)
+    if not limits:
+        return None
+    name, seconds, (low, high) = acc.PLATFORMS[platform], float(final.get("duration") or 0), limits["seconds"]
+    if not low <= seconds <= high:
+        return f"The Short is {seconds:.0f} s; {name} takes videos of {low} s to {high // 60} minutes."
+    if Path(final["file"]).stat().st_size > limits["bytes"]:
+        return f"The file is over {name}'s limit of {limits['bytes'] // 1_000_000} MB."
+    return None
+
+
+def blocker(s, project: Project, clip: Clip, platform: str, override: bool) -> str | None:
+    """Why this Short may not go to this platform: the same rights, approval and quality rules as YouTube's."""
+    from .pipelines import youtube_defaults
+
+    return (yt.publish_blocker(publish_status(project), clip, override, youtube_defaults(s))
+            or file_problem(platform, clip.final))
+
+
+def next_free(s, cfg: dict[str, Any], account_id: int, now: datetime) -> datetime | None:
+    """The next of the owner's posting times that this account has nothing at."""
+    taken = set(s.scalars(select(SocialPost.due_at).where(SocialPost.account_id == account_id,
+                                                          SocialPost.state.in_(LIVE))).all())
+    return next((at for at in schedule.slots(cfg, now) if at not in taken), None)
+
+
+def to_dict(post: SocialPost) -> dict[str, Any]:
+    return {"id": post.id, "clip_id": post.clip_id, "project_id": post.project_id, "account_id": post.account_id,
+            "platform": post.platform, "platform_name": acc.PLATFORMS.get(post.platform, post.platform),
+            "account_name": post.account_name, "state": post.state, "due_at": iso(post.due_at),
+            "at_once": bool(post.at_once), "title": post.title, "url": post.url, "note": post.note,
+            "posted_at": iso(post.posted_at)}
+
+
+# ---- sending, one step at a time -----------------------------------------------------------------------
+
+
+class Unknown(Exception):
+    """The request that makes a post public got no clear answer: it may or may not be out."""
+
+
+class _Send:
+    """One post on its way. Each `step` does one piece of work and says whether it is finished."""
+
+    def __init__(self, settings, s, post: SocialPost, account: SocialAccount, clip: Clip, project: Project) -> None:
+        self.settings, self.s, self.post, self.account = settings, s, post, account
+        self.clip, self.project = clip, project
+        self.file = Path(clip.final["file"])
+        self.done = dict(post.progress or {})
+
+    def keep(self, **changes: Any) -> None:
+        self.done = {**self.done, **changes}
+        self.post.progress = self.done
+        self.s.commit()
+
+    def token(self) -> str:
+        return (acc.load_token(self.settings, self.account.id) or {}).get("access_token") or ""
+
+    def step(self) -> bool:
+        http = yt.make_http() if self.post.platform == "youtube" else acc.make_http()
+        try:
+            return getattr(self, self.post.platform)(http)
+        finally:
+            http.close()
+
+    def _waited_too_long(self) -> bool:
+        return datetime.fromisoformat(self.done["sent"]) < utcnow() - timedelta(minutes=PROCESSING_MINUTES)
+
+    # YouTube: private with a publish time; or private, then public when the owner said "now"
+
+    def youtube(self, http: httpx.Client) -> bool:
+        from .pipelines import youtube_defaults
+
+        post, channel = self.post, acc.ChannelSettings(self.settings, self.account.id)
+        if not post.external_id:
+            if not post.at_once and post.due_at <= utcnow() + timedelta(minutes=5):
+                raise Refused("Its publish time passed before it could be uploaded. Post it now or choose a new time.")
+            defaults = youtube_defaults(self.s)
+            language = (((self.project.analysis or {}).get("transcript") or {}).get("language") or "").split("-")[0]
+            body = yt.video_body(self.clip.meta, defaults["category_id"], defaults["made_for_kids"],
+                                 None if post.at_once else schedule.to_api(post.due_at), language=language or None)
+            self.s.commit()
+            video = yt.upload(channel, http, self.file, body, session=self.done.get("session"),
+                              on_session=lambda url: self.keep(session=url))
+            post.external_id, post.url = video["id"], yt.shorts_url(video["id"])
+            self.keep(session=None, kept=(video.get("status") or {}).get("publishAt"))
+        unaudited = ("YouTube kept this video private (a Google Cloud project it has not audited). "
+                     "Publish it in YouTube Studio.")
+        if post.at_once:
+            status = yt.set_privacy(channel, http, post.external_id, "public")
+            post.state = "posted"
+            post.note = None if status.get("privacyStatus") == "public" else unaudited
+        else:
+            post.state = "set"
+            post.note = None if self.done.get("kept") else unaudited
+        return True
+
+    # Instagram: a container, the file, Instagram's processing, then publishing the container
+
+    def instagram(self, http: httpx.Client) -> bool:
+        auth = {"Authorization": f"Bearer {self.token()}"}
+        account = f"{META_API}/{self.account.external_id}"
+        if not self.done.get("container"):
+            made = meta_json(http.post(f"{account}/media", headers=auth, data={
+                "media_type": "REELS", "upload_type": "resumable", "caption": self.post.text,
+                "share_to_feed": "true"}))
+            self.keep(container=made["id"], upload_to=made.get("uri"))
+        container = self.done["container"]
+        if not self.done.get("sent"):
+            url = self.done.get("upload_to") or f"https://rupload.facebook.com/ig-api-upload/{acc.META_VERSION}/{container}"
+            if httpx.URL(url).host != "rupload.facebook.com":
+                raise Refused("Instagram gave an upload address that is not its own; nothing was sent.")
+            with self.file.open("rb") as fh:
+                resp = http.post(url, content=fh, headers={
+                    "Authorization": f"OAuth {self.token()}", "offset": "0",
+                    "file_size": str(self.file.stat().st_size)})
+            answer = acc._json(resp)
+            if not answer.get("success"):
+                debug = answer.get("debug_info") or {}
+                self.keep(container=None)  # start again with a new one
+                text = debug.get("message") or f"HTTP {resp.status_code}"
+                if debug and not debug.get("retriable"):
+                    raise Refused(f"Instagram did not take the video: {text}")
+                raise AccountError(f"Instagram did not take the video: {text}")
+            self.keep(sent=utcnow().isoformat())
+        state = meta_json(http.get(f"{META_API}/{container}", params={"fields": "status_code,status"}, headers=auth))
+        code = state.get("status_code")
+        if code in ("ERROR", "EXPIRED"):
+            raise Refused(f"Instagram could not use the video: {state.get('status') or code}")
+        if code not in ("FINISHED", "PUBLISHED"):
+            if self._waited_too_long():
+                raise Refused(f"Instagram was still working on the video after {PROCESSING_MINUTES} minutes.")
+            return False
+        if code == "FINISHED":  # a container can be published once, so asking again after a dropped answer is safe
+            media = meta_json(http.post(f"{account}/media_publish", headers=auth, data={"creation_id": container}))
+            self.post.external_id = media["id"]
+        self.post.state = "posted"
+        self.s.commit()  # it is out: nothing below may make it look unsent
+        if self.post.external_id:
+            try:
+                self.post.url = meta_json(http.get(f"{META_API}/{self.post.external_id}", headers=auth,
+                                                   params={"fields": "permalink"})).get("permalink")
+            except (AccountError, httpx.HTTPError):
+                pass  # only the link is missing
+        return True
+
+    # LinkedIn: the file in parts, LinkedIn's processing, then the post
+
+    def linkedin(self, http: httpx.Client) -> bool:
+        if self.done.get("posting"):
+            raise Unknown  # the app stopped while the post was being made
+        head = {"Authorization": f"Bearer {self.token()}", "Linkedin-Version": LINKEDIN_VERSION,
+                "X-Restli-Protocol-Version": "2.0.0"}
+        owner = f"urn:li:person:{self.account.external_id}"
+        if not self.done.get("video"):
+            start = linkedin_json(http.post(f"{LINKEDIN_API}/videos", params={"action": "initializeUpload"},
+                                            headers=head, json={"initializeUploadRequest": {
+                                                "owner": owner, "fileSizeBytes": self.file.stat().st_size,
+                                                "uploadCaptions": False, "uploadThumbnail": False}}))["value"]
+            parts = []
+            with self.file.open("rb") as fh:
+                for part in start["uploadInstructions"]:
+                    fh.seek(part["firstByte"])
+                    resp = http.put(part["uploadUrl"], content=fh.read(part["lastByte"] - part["firstByte"] + 1),
+                                    headers={"Content-Type": "application/octet-stream"})
+                    if resp.status_code >= 400 or not resp.headers.get("etag"):
+                        raise AccountError(f"LinkedIn did not take the video (HTTP {resp.status_code}).")
+                    parts.append(resp.headers["etag"].strip('"'))
+            linkedin_json(http.post(f"{LINKEDIN_API}/videos", params={"action": "finalizeUpload"}, headers=head,
+                                    json={"finalizeUploadRequest": {
+                                        "video": start["video"], "uploadToken": start.get("uploadToken") or "",
+                                        "uploadedPartIds": parts}}))
+            self.keep(video=start["video"], sent=utcnow().isoformat())
+        video = self.done["video"]
+        state = linkedin_json(http.get(f"{LINKEDIN_API}/videos/{quote(video, safe='')}", headers=head)).get("status")
+        if state == "PROCESSING_FAILED":
+            raise Refused("LinkedIn could not process the video.")
+        if state != "AVAILABLE":
+            if self._waited_too_long():
+                raise Refused(f"LinkedIn was still working on the video after {PROCESSING_MINUTES} minutes.")
+            return False
+        self.keep(posting=True)
+        try:
+            resp = http.post(f"{LINKEDIN_API}/posts", headers=head, json={
+                "author": owner, "commentary": linkedin_text(self.post.text), "visibility": "PUBLIC",
+                "distribution": {"feedDistribution": "MAIN_FEED", "targetEntities": [],
+                                 "thirdPartyDistributionChannels": []},
+                "content": {"media": {"title": self.post.title, "id": video}},
+                "lifecycleState": "PUBLISHED", "isReshareDisabledByAuthor": False})
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            self.keep(posting=False)  # it never left this computer
+            raise
+        except httpx.HTTPError as exc:
+            raise Unknown from exc
+        if resp.status_code >= 500:
+            raise Unknown
+        if resp.status_code >= 400:
+            self.keep(posting=False)
+        linkedin_json(resp)
+        self.post.external_id = resp.headers.get("x-restli-id")
+        if self.post.external_id:
+            self.post.url = f"https://www.linkedin.com/feed/update/{self.post.external_id}/"
+        self.post.state = "posted"
+        return True
+
+
+def linkedin_text(text: str) -> str:
+    """LinkedIn's "little text": reserved characters escaped (an unescaped one cuts the post short), hashtags kept."""
+    def escape(t: str) -> str:
+        return re.sub(r"([\\|{}@\[\]()<>#*_~])", r"\\\1", t)
+
+    out, at = [], 0
+    for m in re.finditer(r"(?<![\w&])#(\w+)", text):
+        out += [escape(text[at:m.start()]), "{hashtag|\\#|" + escape(m.group(1)) + "}"]
+        at = m.end()
+    return "".join([*out, escape(text[at:])])
+
+
+# ---- the rounds ------------------------------------------------------------------------------------------
+
+
+def _fail(post: SocialPost, why: str, state: str = "failed") -> None:
+    post.state, post.note, post.try_after = state, why[:500], None
+
+
+def _send(settings, s, post: SocialPost, now: datetime) -> None:
+    account = s.get(SocialAccount, post.account_id)
+    clip, project = s.get(Clip, post.clip_id), s.get(Project, post.project_id)
+    if account is None:
+        return _fail(post, "This account is no longer linked.")
+    # clip ids can be used again after a re-cut, so the render is what says it is still the same Short
+    if clip is None or project is None or clip.project_id != post.project_id or not clip.final \
+            or clip.final.get("rendered_at") != post.render:
+        return _fail(post, "The Short was cut or rendered again after you scheduled it, so it was not sent. "
+                           "Check the new version and schedule it again.")
+    why = blocker(s, project, clip, post.platform, bool(post.override)) or acc.why_not_usable(settings, account)
+    if why:
+        return _fail(post, f"Not sent. {why}")
+    post.state, post.note = "sending", None
+    s.commit()
+    try:
+        if _Send(settings, s, post, account, clip, project).step():
+            post.posted_at, post.try_after = utcnow(), None
+            log.info("Post %d: %s on %s", post.id, post.state, post.platform)
+        else:
+            post.try_after = None  # looked at again next round
+    except Unknown:
+        _fail(post, f"{acc.PLATFORMS[post.platform]} did not say whether the post went out. Look at your profile "
+                    "before you try again, or it may appear twice.")
+    except (SignInNeeded, yt.NotConnected) as exc:
+        account.problem = str(exc) if isinstance(exc, SignInNeeded) else "Access has ended. Connect this channel again."
+        _fail(post, account.problem)
+    except (Refused, yt.Refused) as exc:
+        _fail(post, str(exc))
+    except (AccountError, yt.YouTubeError, httpx.HTTPError) as exc:
+        post.attempts = (post.attempts or 0) + 1
+        if post.attempts > len(RETRY_MINUTES):
+            _fail(post, f"Given up after {post.attempts} tries: {exc}")
+        else:
+            post.note = f"Trying again: {exc}"[:500]
+            post.try_after = now + timedelta(minutes=RETRY_MINUTES[post.attempts - 1])
+
+
+def tick(settings, session_factory, bus=None, now: datetime | None = None) -> int:
+    """Send what is due. Returns how many posts were worked on."""
+    now = now or utcnow()
+    due = or_(SocialPost.platform == "youtube", SocialPost.due_at <= now)  # YouTube holds it until its time
+    with session_factory() as s:
+        ids = s.scalars(select(SocialPost.id).where(
+            or_(SocialPost.state == "sending", and_(SocialPost.state == "scheduled", due)),
+            or_(SocialPost.try_after.is_(None), SocialPost.try_after <= now)).order_by(SocialPost.due_at)).all()
+    for pid in ids:
+        with session_factory() as s:
+            # taken in one statement, so a post the owner cancels at this moment is either cancelled or sent
+            taken = s.execute(update(SocialPost).where(SocialPost.id == pid, SocialPost.state.in_(("scheduled", "sending")))
+                              .values(state="sending")).rowcount
+            s.commit()
+            if not taken:
+                continue
+            post = s.get(SocialPost, pid)
+            try:
+                if (post.platform != "youtube" and not post.progress and not post.attempts
+                        and now > post.due_at + timedelta(hours=LATE_HOURS)):
+                    _fail(post, "ClipForge was not running at the posting time. Post it now or choose a new time.",
+                          "missed")
+                else:
+                    _send(settings, s, post, now)
+            except Exception as exc:  # noqa: BLE001 - one bad post must not stop the others
+                log.exception("Post %d failed", pid)
+                s.rollback()
+                post = s.get(SocialPost, pid)
+                if post.state == "sending":
+                    _fail(post, f"Something went wrong ({type(exc).__name__}). Look at the account before you try "
+                                "again: the post may already be there.")
+            s.commit()
+    if ids and bus:
+        bus.publish({"type": "posts"})
+    return len(ids)
+
+
+class PostingWorker:
+    """Runs `tick` every few seconds while the app is open."""
+
+    def __init__(self, settings, session_factory, bus, interval: float) -> None:
+        self.settings, self.session_factory, self.bus, self.interval = settings, session_factory, bus, interval
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self.interval <= 0 or self._thread:
+            return
+        self._thread = threading.Thread(target=self._run, name="posting", daemon=True)
+        self._thread.start()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread:
+            self._thread.join(timeout=10)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                tick(self.settings, self.session_factory, self.bus)
+            except Exception:  # noqa: BLE001 - keep going; the error is logged
+                log.exception("Posting round failed")
+            self._wake.wait(self.interval)
+            self._wake.clear()

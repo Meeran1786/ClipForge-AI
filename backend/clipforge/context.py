@@ -22,6 +22,7 @@ class AppContext:
     bus: EventBus
     worker: JobWorker
     outreach: Any = None  # the background permission-request sender
+    posting: Any = None  # sends Shorts to linked accounts when their time comes
 
 
 def get_ctx(request: Request) -> AppContext:

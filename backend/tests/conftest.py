@@ -370,6 +370,9 @@ def no_real_google(monkeypatch):
     from clipforge import gmail, outreach
 
     monkeypatch.setattr(gmail, "make_http", refuse)
+    from clipforge import accounts
+
+    monkeypatch.setattr(accounts, "make_http", refuse)  # Instagram and LinkedIn
     from clipforge import analytics
 
     monkeypatch.setattr(analytics, "make_http", refuse)
@@ -404,6 +407,7 @@ def settings(tmp_path: Path) -> Settings:
         ffmpeg_dir=REPO_ROOT / "tools" / "ffmpeg",
         fonts_dir=REPO_ROOT / "tools" / "fonts",
         frontend_dist=tmp_path / "no-dist",
+        posting_interval_seconds=0,
         outreach_interval_seconds=0,  # tests run the background sender's rounds themselves
     )
     s.ensure_dirs()

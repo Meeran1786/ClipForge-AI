@@ -1,7 +1,16 @@
 # ClipForge AI — Project status
 
-Updated 2026-12-23: Agent Studio stages A1 to A7 built; Phase 11 (Creator Studio) finished 2026-12-09. Detail for each phase is in
+Updated 2026-12-29: linked accounts built. 2026-12-23: Agent Studio stages A1 to A7 built; Phase 11 (Creator Studio) finished 2026-12-09. Detail for each phase is in
 [ROADMAP.md](ROADMAP.md); feature items are in [TASKS.md](TASKS.md).
+
+## 2026-12-29: Linked accounts
+
+The owner asked to post to many accounts without Buffer's limit of three. The
+Accounts page links any number of YouTube channels, Instagram accounts and
+LinkedIn profiles, and a finished Short can be sent to several of them now or
+at a set time. Tested with stand-ins only. **Open for the owner:** create a
+Meta app and a LinkedIn app, link the accounts, and try one post on each.
+Details: ROADMAP.md, "Linked accounts".
 
 ## 2026-12-23: Agent Studio, stages A1 to A7
 
