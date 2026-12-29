@@ -536,6 +536,14 @@ is not sent if the Short was rendered again. If the answer to the step that
 makes a post public is lost, Instagram is asked whether it is out; LinkedIn
 cannot say, so the post is marked failed for the owner to check.
 
+Clean-up (added 2026-12-29; `cleanup.py`, `api/cleanup.py`): `projects.original`
+and `clips.cleanup` hold when a file is due to go (`since`) or that it went
+(`removed_at`). The permission sender's thread runs a round every 30 seconds.
+The clip's record names the render it is about, so a new render starts clean.
+A file is deleted while the database's write lock is held, so no job can start
+in between. `original_again` downloads a deleted original and refuses a video of
+another length; framing planned at one size is scaled to the other.
+
 - The app shows YouTube's reused-content risk plainly and never states that
   editing makes footage fair use or that monetisation is guaranteed.
 

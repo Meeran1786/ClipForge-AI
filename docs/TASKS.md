@@ -503,6 +503,12 @@ under 30 setting combinations checked against real word timings.
 - [x] **A7 — colour** for the whole clip or one piece.
 - [ ] **Wide and square output:** wait for the owner's decision (D3).
 
+## Freeing disk space (requested 2026-12-29)
+
+- [x] **Delete a project's original video**, by hand or 24 hours after its Shorts are finished; download it again.
+- [x] **Delete a posted Short's file**, by hand or 24 hours after it is live everywhere, with a prompt to download it.
+      Checking that a YouTube video is public was tested with a stand-in only.
+
 ## Linked accounts (requested 2026-12-29)
 
 - [~] **Any number of accounts**: YouTube channels, Instagram, LinkedIn profiles. Built and tested with stand-ins;

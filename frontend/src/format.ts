@@ -38,6 +38,11 @@ export function ago(iso: string): string {
   return new Date(iso).toLocaleDateString()
 }
 
+/** A day and time in words, in this computer's time zone. */
+export function moment(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
 export const SOURCE_LABEL: Record<SourceKind, string> = {
   local: 'Local file',
   youtube: 'YouTube',

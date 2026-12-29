@@ -351,6 +351,20 @@ platforms' own daily limits still apply.
   late is marked missed and waits for you.
 - App keys and tokens stay in `data/accounts`, which is not in git.
 
+## Freeing disk space (Settings, Storage)
+
+- **By hand:** "Delete original video" on a project's page, and "Delete file" on
+  a Short's card.
+- **Automatically, off until you turn it on:** originals are deleted 24 hours
+  after every approved Short of the project is rendered, and a posted Short's
+  file 24 hours after it is live on every account it was sent to. A notice on
+  every page says when, with a download button. The hours count from when
+  ClipForge is running and sees it, so nothing goes without that notice.
+- Kept: clips, transcripts, small previews, text, quality reports, figures,
+  exported copies, everything online, and any video you added from your own disk.
+- Without its original, a project cannot render finished Shorts. "Download
+  original again" fetches it, while it is still online.
+
 ## Permissions page (asking streamers)
 
 Paste a streamer's YouTube, Twitch or Kick channel link. ClipForge reads their

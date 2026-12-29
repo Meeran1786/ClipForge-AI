@@ -782,7 +782,7 @@ def tick(settings: Settings, session_factory, now: datetime | None = None, bus=N
 
 
 class OutreachWorker:
-    """Runs `tick` (which never sends) and the owner's posting schedule every so often while the app is open."""
+    """Runs `tick` (which never sends) and the owner's posting schedule and automatic clean-up every so often while the app is open."""
 
     def __init__(self, settings: Settings, session_factory, bus, interval: float, job_worker=None) -> None:
         self.settings, self.session_factory, self.bus, self.interval = settings, session_factory, bus, interval
@@ -821,6 +821,12 @@ class OutreachWorker:
                         self.bus.publish({"type": "schedule"})
                 except Exception:  # noqa: BLE001
                     log.exception("Schedule round failed")
+            try:
+                from . import cleanup
+
+                cleanup.tick(self.settings, self.session_factory, bus=self.bus)
+            except Exception:  # noqa: BLE001
+                log.exception("Clean-up round failed")
             self._wake.wait(self.interval)
             self._wake.clear()
 

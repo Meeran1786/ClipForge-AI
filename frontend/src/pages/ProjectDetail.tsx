@@ -6,6 +6,7 @@ import { AnalysisWorkspace } from '../components/AnalysisWorkspace'
 import { describeDuration, MODE_INFO, OptionsForm, optionsError } from '../components/OptionsForm'
 import { Thumb } from '../components/ProjectRow'
 import { RightsFields, type RightsValue } from '../components/RightsFields'
+import { OriginalVideoControl } from '../components/Storage'
 import { ago, CATEGORY_LABEL, duration, fileSize, PROJECT_STATUS, RIGHTS, SOURCE_LABEL } from '../format'
 import { Badge, Empty, ErrorNote, JobPanel, PageHeader, Section, Spinner } from '../ui'
 
@@ -382,6 +383,7 @@ export default function ProjectDetail() {
                 This video has no sound, so speech and reaction detection will have nothing to work with.
               </p>
             )}
+            <OriginalVideoControl project={p} busy={jobActive} />
           </Section>
 
           <RightsSection project={p} />

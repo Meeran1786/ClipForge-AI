@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { api, type ExportResult, type PublishChecklist, type ShortRow } from '../api'
 import { PostPanel } from '../components/PostPanel'
 import { QualityList, ScoreBadge } from '../components/Quality'
+import { ShortFileControl } from '../components/Storage'
 import { clipName, CATEGORY_LABEL, RIGHTS } from '../format'
 import { Badge, Empty, ErrorNote, PageHeader, Section, Spinner } from '../ui'
 
@@ -391,7 +392,7 @@ function ShortCard({ row, onExported }: { row: ShortRow; onExported: (r: ExportR
           <p className="mt-1.5 text-[11px] text-faint">
             {row.final?.exists
               ? `Final · ${row.final.width}×${row.final.height} · ${(row.final.size_bytes / 1e6).toFixed(1)} MB`
-              : 'Preview · not rendered yet'}
+              : row.cleanup?.removed_at ? 'Preview · finished file deleted' : 'Preview · not rendered yet'}
           </p>
         </div>
 
@@ -467,6 +468,7 @@ function ShortCard({ row, onExported }: { row: ShortRow; onExported: (r: ExportR
               Framing, captions and music
             </Link>
           </div>
+          <ShortFileControl row={row} />
           {row.export_blocker && row.review === 'approved' && row.final?.exists && !failed && (
             <p className="text-xs text-soft">{row.export_blocker}</p>
           )}

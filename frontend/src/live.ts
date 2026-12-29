@@ -70,6 +70,7 @@ export function useLiveUpdates(): boolean {
           void qc.invalidateQueries({ queryKey: ['stats'] })
           void qc.invalidateQueries({ queryKey: ['shorts'] })
           void qc.invalidateQueries({ queryKey: ['schedule'] })
+          void qc.invalidateQueries({ queryKey: ['cleanup'] })
         } else if (event.type === 'schedule') {
           void qc.invalidateQueries({ queryKey: ['schedule'] })
           void qc.invalidateQueries({ queryKey: ['shorts'] })

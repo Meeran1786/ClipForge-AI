@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { type ReactNode, useEffect, useState } from 'react'
 import { api, type ProjectOptions } from '../api'
 import { OptionsForm, optionsError } from '../components/OptionsForm'
+import { StorageSettings } from '../components/Storage'
 import { YouTubeChannel } from '../components/YouTubeChannel'
 import { SCORE_LABEL, SCORE_SOURCE_LABEL } from '../format'
 import { Badge, Empty, ErrorNote, JobPanel, PageHeader, Section, Spinner } from '../ui'
@@ -331,6 +332,8 @@ export default function Settings() {
               </p>
             )}
           </Section>
+
+          <StorageSettings />
 
           <YouTubeChannel />
 

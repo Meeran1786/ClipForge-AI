@@ -745,6 +745,17 @@ Plan, gates and results: [PHASE12_PLAN.md](PHASE12_PLAN.md) (sections 8 and 9).
   channel; TikTok (it keeps posts from unaudited apps private, and does not
   approve apps for personal use); Facebook Pages; LinkedIn company pages.
 
+## Freeing disk space — built 2026-12-29
+
+- Tested: 19 new tests on really rendered files with stand-in platforms, the full
+  suite, and a browser check at desktop and phone width: turning both settings on,
+  the notice, deleting and downloading an original, and deleting a Short's file.
+- Full suite on a Linux cloud machine: 861 passed, 4 failed, 1 skipped. The 4 (three
+  caption-font tests and `test_a_prepared_video_is_analysed`) failed there before too.
+- Found while building: previews rendered after an original was deleted would have
+  lost their framing (planned at another size); it is now scaled.
+- Not done: a real download, or a real YouTube answer.
+
 ## Later
 
 Thumbnail and title A/B testing, AI frame events (would need the

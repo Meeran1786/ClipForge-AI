@@ -12,6 +12,7 @@ from .. import director
 from .. import timeline as tlm
 from ..context import AppContext, get_ctx
 from ..models import Clip, ClipRevision, Job, Moment, Project, TranscriptSegment, iso
+from ..cleanup import original_needed
 from ..rights import publish_refusal, publish_status
 from .edits import _load
 from .projects import _busy
@@ -67,6 +68,8 @@ def start_run(project_id: int, body: PlanRequest, ctx: AppContext = Depends(get_
         if project is None:
             raise HTTPException(404, "Project not found")
         _may_plan(s, project, body)
+        if (why := original_needed(project)) is not None:  # before the AI is asked, not after
+            raise HTTPException(409, why)
         project.status, project.status_detail = "processing", None
         s.commit()
     job = ctx.worker.enqueue("agent_edit", project_id=project_id,
