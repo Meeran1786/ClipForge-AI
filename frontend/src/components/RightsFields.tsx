@@ -1,12 +1,15 @@
 import type { RightsStatus } from '../api'
 import { RIGHTS } from '../format'
 
-const ORDER: RightsStatus[] = ['own', 'creator_permission', 'licensed', 'unverified']
+const ORDER: RightsStatus[] = ['own', 'creator_permission', 'licensed', 'pending', 'not_authorized', 'unverified']
 
 export interface RightsValue {
   status: RightsStatus
   creator: string
   note: string
+  /** YYYY-MM-DD: the permission or licence holds through this day; empty = no end date */
+  expires?: string
+  restrictions?: string
 }
 
 export function RightsFields({
@@ -68,6 +71,37 @@ export function RightsFields({
               maxLength={2000}
               onChange={(e) => onChange({ ...value, note: e.target.value })}
             />
+          </div>
+        </div>
+      )}
+      {(needsEvidence || value.status === 'pending') && (
+        <div className="mt-5 grid gap-5 sm:grid-cols-2">
+          <div>
+            <label className="label" htmlFor={`${idPrefix}-expires`}>
+              Valid until <span className="font-normal text-faint">(optional)</span>
+            </label>
+            <input
+              id={`${idPrefix}-expires`}
+              type="date"
+              className="input"
+              value={value.expires ?? ''}
+              onChange={(e) => onChange({ ...value, expires: e.target.value })}
+            />
+            <p className="hint">After this day ClipForge refuses to upload or publish Shorts from this video.</p>
+          </div>
+          <div>
+            <label className="label" htmlFor={`${idPrefix}-restrictions`}>
+              Conditions <span className="font-normal text-faint">(optional)</span>
+            </label>
+            <input
+              id={`${idPrefix}-restrictions`}
+              className="input"
+              placeholder="For example: no monetisation, credit in the title"
+              value={value.restrictions ?? ''}
+              maxLength={2000}
+              onChange={(e) => onChange({ ...value, restrictions: e.target.value })}
+            />
+            <p className="hint">Shown on every Short's publishing checklist as a reminder.</p>
           </div>
         </div>
       )}

@@ -37,7 +37,7 @@ export default function Permissions() {
     <div>
       <PageHeader
         title="Permissions"
-        subtitle="Paste a streamer's channel link. ClipForge finds their public contact address, writes a personal request and sends it from your Gmail, a few a day. Replies are noticed automatically; you decide what counts as permission."
+        subtitle="Paste a streamer's channel link. ClipForge finds their public contact address, writes a personal request, and sends it from your Gmail only when you press Send. Nothing is ever sent on its own. Replies are noticed automatically; you decide what counts as permission."
       />
       <div className="space-y-6">
         {status.isPending ? <Spinner /> : status.isError ? <ErrorNote>{status.error.message}</ErrorNote> : (
@@ -103,7 +103,7 @@ function SendingCard({ s }: { s: OutreachStatus }) {
   useEffect(() => setForm(s.settings), [s.settings])
   const save = useMutation({ mutationFn: api.outreachSettings, onSuccess: (d) => qc.setQueryData(['outreach'], d) })
   const set = <K extends keyof OutreachSettings>(k: K, v: OutreachSettings[K]) => setForm({ ...form, [k]: v })
-  const num = (k: 'daily_limit' | 'spacing_minutes' | 'followup_days' | 'close_days', label: string, hint: string) => (
+  const num = (k: 'daily_limit' | 'followup_days' | 'close_days', label: string, hint: string) => (
     <div>
       <label className="label" htmlFor={`o-${k}`}>{label}</label>
       <input id={`o-${k}`} type="number" className="input" value={form[k]} onChange={(e) => set(k, Number(e.target.value))} />
@@ -133,19 +133,14 @@ function SendingCard({ s }: { s: OutreachStatus }) {
             onChange={(e) => set('channel_url', e.target.value)} />
         </div>
       </div>
-      <div className="mt-4 grid gap-4 sm:grid-cols-4">
+      <div className="mt-4 grid gap-4 sm:grid-cols-3">
         {num('daily_limit', 'Emails a day', 'Requests and follow-ups together (1–20).')}
-        {num('spacing_minutes', 'Minutes between emails', 'Spaced out so it reads as a person writing.')}
-        {num('followup_days', 'Follow up after (days)', 'One polite follow-up, in the same thread.')}
+        {num('followup_days', 'Follow-up ready after (days)', 'One polite follow-up in the same thread, sent only when you press Send follow-up.')}
         {num('close_days', 'Close after (days)', 'After the follow-up with no reply: “No reply”.')}
       </div>
-      <label className="mt-4 flex items-start gap-2 text-sm">
-        <input type="checkbox" className="mt-0.5 accent-accent" checked={form.auto_send} onChange={(e) => set('auto_send', e.target.checked)} />
-        <span>
-          Send automatically
-          <span className="hint block">Off: requests wait in the queue until you press Send now.</span>
-        </span>
-      </label>
+      <p className="mt-4 text-sm text-muted">
+        ClipForge never sends an email on its own: every request and every follow-up goes only when you press its Send button.
+      </p>
       {s.missing && <p className="mt-3 text-sm text-accent">{s.missing}</p>}
       <div className="mt-4 flex gap-2">
         <button className="btn btn-primary" disabled={save.isPending} onClick={() => save.mutate(form)}>Save</button>
@@ -340,6 +335,9 @@ function StreamerCard({ st }: { st: Streamer }) {
         )}
         {canEditText && st.body && (
           <button className="btn" onClick={() => setEditing(!editing)}>{editing ? 'Close text' : 'View / edit text'}</button>
+        )}
+        {st.followup_due && (
+          <button className="btn btn-primary" disabled={act.isPending} onClick={() => act.mutate(() => api.followupStreamer(st.id))}>Send follow-up</button>
         )}
         {(st.status === 'sent' || st.status === 'followed_up') && (
           <button className="btn" disabled={act.isPending} onClick={() => act.mutate(() => api.checkStreamer(st.id))}>Check for a reply</button>

@@ -1,16 +1,23 @@
 """Asking streamers for permission to clip them, from the owner's Gmail.
 
-The owner pastes a streamer's channel link. ClipForge then, on its own:
+The owner pastes a streamer's channel link. ClipForge then:
 
 1. reads the streamer's public profile (YouTube through yt-dlp, Twitch through
    its official API when keys are set, Kick through its public channel page)
    and any link-in-bio page it lists, and collects the contact addresses
    published there;
 2. writes a short, personal request from the owner's template;
-3. sends it from the owner's Gmail, a few a day and spaced out, so it reads as
-   a person writing and not as bulk mail;
-4. reads the thread for a reply, sends one polite follow-up if there is none
-   after a week, and closes the request a fortnight after that.
+3. sends it from the owner's Gmail **only when the owner presses Send** (a few a
+   day at most);
+4. reads the thread for a reply; after a week with none, says a follow-up is
+   ready, which goes only when the owner presses Send follow-up; and closes the
+   request a fortnight after the follow-up.
+
+Nothing is ever sent in the background (owner's decision, 2026-12-08: no
+automatic emails, scheduled follow-ups or background sending). The background
+round only looks profiles up, reads threads for replies and closes old requests.
+An `auto_send` value saved by an older version is kept in the settings row but
+never read.
 
 What it never does: treat silence as permission, send twice to someone who
 said no, or mark a streamer as approved. Approval is the owner's click, with
@@ -82,7 +89,6 @@ Thanks,
 {sender_name}"""
 
 DEFAULTS: dict[str, Any] = {
-    "auto_send": True,
     "daily_limit": 5,  # emails a day (first requests and follow-ups together)
     "spacing_minutes": 20,
     "followup_days": 7,
@@ -145,7 +151,9 @@ def save_settings(s, values: dict[str, Any]) -> dict[str, Any]:
     if row is None:
         s.add(Setting(key=SETTINGS_KEY, value=current))
     else:
-        row.value = current
+        # keys this version no longer uses (an old `auto_send`) stay as they were, unread
+        old = row.value if isinstance(row.value, dict) else {}
+        row.value = {**{k: v for k, v in old.items() if k not in DEFAULTS}, **current}
     s.commit()
     return current
 
@@ -505,8 +513,10 @@ def best_email(emails: list[dict[str, str]]) -> str | None:
 # ---- the work, one step at a time ------------------------------------------------------------------
 
 
-def streamer_to_dict(st: Streamer) -> dict[str, Any]:
+def streamer_to_dict(st: Streamer, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """`cfg` (the outreach settings) adds whether a follow-up is ready to send."""
     return {
+        "followup_due": bool(cfg) and followup_due(st, cfg, utcnow()),
         "id": st.id, "url": st.url, "platform": st.platform, "handle": st.handle, "name": st.name,
         "followers": st.followers, "channel_id": st.channel_id, "channel_url": st.channel_url,
         "links": st.links or [], "emails": st.emails or [], "contact_email": st.contact_email,
@@ -559,7 +569,7 @@ def queue(s, st: Streamer, cfg: dict[str, Any]) -> None:
     if not st.subject or not st.body:
         st.subject, st.body = draft(st, cfg)
     st.status = "queued"
-    st.status_detail = None if cfg["auto_send"] else "Automatic sending is off: press Send now, or turn it on."
+    st.status_detail = "Ready: nothing is sent until you press Send now."
 
 
 def sends_in_last_day(s, now: datetime) -> list[datetime]:
@@ -586,7 +596,6 @@ def _send_first(settings: Settings, http: httpx.Client, s, st: Streamer, cfg: di
     st.thread_id, st.first_message_id = result["thread_id"], result["header_id"]
     st.sent_at, st.checked_at = now, now
     st.status, st.status_detail = "sent", f"Sent to {st.contact_email}."
-    st.send_first = False
     s.commit()
     log.info("Permission request sent to %s (%s)", st.name or st.handle, st.contact_email)
 
@@ -607,13 +616,7 @@ def send_now(settings: Settings, s, st: Streamer, now: datetime | None = None) -
     cfg = effective(settings, load_settings(s))
     why = missing_sender_details(cfg) or send_allowed(s, cfg, now, manual=True)
     if why:
-        if st.status == "queued" and st.contact_email and not missing_sender_details(cfg):
-            # it cannot go now, but it goes next: ahead of every other queued request
-            st.send_first = True
-            st.status_detail = f"Goes first in the queue, as soon as the limit allows. {why}"
-            s.commit()
-        raise gmail.Refused(why + " It goes first in the queue as soon as the limit allows."
-                            if st.send_first else why)
+        raise gmail.Refused(why)
     if st.status not in ("queued", "paused", "failed") or not st.contact_email:
         raise gmail.Refused("Only a queued request with a contact address can be sent.")
     if _blocked_address(s, st.contact_email, st.id):
@@ -623,6 +626,30 @@ def send_now(settings: Settings, s, st: Streamer, now: datetime | None = None) -
     http = gmail.make_http()
     try:
         _send_first(settings, http, s, st, cfg, now)
+    finally:
+        http.close()
+
+
+def followup_due(st: Streamer, cfg: dict[str, Any], now: datetime) -> bool:
+    """A first request with no reply for `followup_days`, and no follow-up yet."""
+    return (st.status == "sent" and st.sent_at is not None and st.followup_at is None
+            and now - st.sent_at > timedelta(days=cfg["followup_days"]))
+
+
+def send_followup_now(settings: Settings, s, st: Streamer, now: datetime | None = None) -> None:
+    """The owner pressed Send follow-up: one polite follow-up in the same thread, once it is due."""
+    now = now or utcnow()
+    cfg = effective(settings, load_settings(s))
+    why = missing_sender_details(cfg) or send_allowed(s, cfg, now, manual=True)
+    if why:
+        raise gmail.Refused(why)
+    if not followup_due(st, cfg, now) or not st.thread_id:
+        raise gmail.Refused(f"A follow-up can be sent once, {cfg['followup_days']} days after a request with no reply.")
+    if _blocked_address(s, st.contact_email or "", st.id):
+        raise gmail.Refused("This address said no or bounced before; ClipForge will not write to it.")
+    http = gmail.make_http()
+    try:
+        _send_followup(settings, http, s, st, cfg, now)
     finally:
         http.close()
 
@@ -672,9 +699,10 @@ def save_evidence(settings: Settings, st: Streamer) -> Path:
 
 
 def tick(settings: Settings, session_factory, now: datetime | None = None, bus=None) -> dict[str, Any]:
-    """One round of the background work. Returns what happened, for logs and tests."""
+    """One round of the background work: look profiles up, read threads for replies, close old requests.
+    It never sends an email. Returns what happened, for logs and tests."""
     now = now or utcnow()
-    done: dict[str, Any] = {"looked_up": 0, "sent": 0, "followups": 0, "replies": 0, "closed": 0, "error": None}
+    done: dict[str, Any] = {"looked_up": 0, "followups_due": 0, "replies": 0, "closed": 0, "error": None}
     changed = False
 
     with session_factory() as s:
@@ -730,37 +758,16 @@ def tick(settings: Settings, session_factory, now: datetime | None = None, bus=N
                     changed = True
             s.commit()
 
-            if missing_sender_details(cfg):
-                set_state(s, last_error=missing_sender_details(cfg), last_tick=iso(now))
-                return done
-
-            # follow-ups first: they finish what was started
-            due = [st for st in s.scalars(select(Streamer).where(Streamer.status == "sent")).all()
-                   if st.sent_at and now - st.sent_at > timedelta(days=cfg["followup_days"])]
-            for st in due:
-                if send_allowed(s, cfg, now):
-                    break
-                _send_followup(settings, http, s, st, cfg, now)
-                done["followups"] += 1
-                changed = True
-
-            if cfg["auto_send"] and not send_allowed(s, cfg, now):
-                st = s.scalars(select(Streamer).where(Streamer.status == "queued", Streamer.contact_email.is_not(None))
-                               .order_by(Streamer.send_first.desc(), Streamer.created_at, Streamer.id)).first()
-                if st is not None:
-                    if _blocked_address(s, st.contact_email, st.id):
-                        st.status, st.status_detail = "paused", "This address said no or bounced before."
-                        s.commit()
-                    else:
-                        try:
-                            _send_first(settings, http, s, st, cfg, now)
-                            done["sent"] += 1
-                        except gmail.NotConnected:
-                            raise
-                        except gmail.Refused as exc:
-                            st.status, st.status_detail = "failed", str(exc)
-                            s.commit()
-                    changed = True
+            # Nothing is sent here: a follow-up that is due is only pointed out (owner's decision, 2026-12-08).
+            for st in s.scalars(select(Streamer).where(Streamer.status == "sent")).all():
+                if followup_due(st, cfg, now):
+                    note = (f"No reply after {cfg['followup_days']} days. A follow-up is ready; "
+                            "it is sent only when you press Send follow-up.")
+                    if st.status_detail != note:
+                        st.status_detail = note
+                        done["followups_due"] += 1
+                        changed = True
+            s.commit()
             set_state(s, last_error=None, last_tick=iso(now))
         except gmail.GmailError as exc:
             done["error"] = str(exc)
@@ -775,7 +782,7 @@ def tick(settings: Settings, session_factory, now: datetime | None = None, bus=N
 
 
 class OutreachWorker:
-    """Runs `tick` in the background every so often while the app is open."""
+    """Runs `tick` (which never sends) and the owner's posting schedule every so often while the app is open."""
 
     def __init__(self, settings: Settings, session_factory, bus, interval: float, job_worker=None) -> None:
         self.settings, self.session_factory, self.bus, self.interval = settings, session_factory, bus, interval

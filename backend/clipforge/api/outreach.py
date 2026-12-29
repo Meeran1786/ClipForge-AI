@@ -50,7 +50,7 @@ class Decision(BaseModel):
 
 
 class OutreachSettings(BaseModel):
-    auto_send: bool | None = None
+    # no auto_send: nothing is sent without the owner's click (2026-12-08); an old client sending it is ignored
     daily_limit: int | None = None
     spacing_minutes: int | None = None
     followup_days: int | None = None
@@ -187,14 +187,17 @@ def _get(s, streamer_id: int) -> Streamer:
 def _done(ctx: AppContext, st: Streamer) -> dict:
     ctx.bus.publish({"type": "outreach"})
     _wake(ctx)
-    return ox.streamer_to_dict(st)
+    with ctx.session() as s:
+        cfg = ox.load_settings(s)
+    return ox.streamer_to_dict(st, cfg)
 
 
 @router.get("/streamers")
 def list_streamers(ctx: AppContext = Depends(get_ctx)) -> list[dict]:
     with ctx.session() as s:
         rows = s.scalars(select(Streamer).order_by(Streamer.created_at.desc(), Streamer.id.desc())).all()
-        return [ox.streamer_to_dict(st) for st in rows]
+        cfg = ox.load_settings(s)
+        return [ox.streamer_to_dict(st, cfg) for st in rows]
 
 
 @router.post("/streamers", status_code=201)
@@ -310,6 +313,20 @@ def send_now(streamer_id: int, ctx: AppContext = Depends(get_ctx)) -> dict:
         return _done(ctx, st)
 
 
+@router.post("/streamers/{streamer_id}/followup")
+def send_followup(streamer_id: int, ctx: AppContext = Depends(get_ctx)) -> dict:
+    """The owner pressed Send follow-up. The only way a follow-up is ever sent."""
+    with ctx.session() as s:
+        st = _get(s, streamer_id)
+        try:
+            ox.send_followup_now(ctx.settings, s, st)
+        except gmail.Refused as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except gmail.GmailError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return _done(ctx, st)
+
+
 @router.post("/streamers/{streamer_id}/check")
 def check_now(streamer_id: int, ctx: AppContext = Depends(get_ctx)) -> dict:
     """Read the thread for a reply right away."""
@@ -365,7 +382,7 @@ def decline(streamer_id: int, body: Decision, ctx: AppContext = Depends(get_ctx)
         st.evidence = (body.evidence or "").strip() or None
         st.status_detail = "Declined. ClipForge will not write to them again or use their videos with permission."
         for p in s.scalars(select(Project).where(Project.permission_id == st.id)).all():
-            p.rights_status = "unverified"
+            p.rights_status = "not_authorized"  # publishing is refused; downloading too (not a publishable status)
             p.rights_note = f"Permission withdrawn: {st.name or st.handle} declined on {iso(st.decided_at)}."
         s.commit()
         ox.save_evidence(ctx.settings, st)

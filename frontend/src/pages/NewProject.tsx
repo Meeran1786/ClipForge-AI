@@ -50,7 +50,7 @@ export default function NewProject() {
   const pick = useMutation({
     mutationFn: api.pickFile,
     onSuccess: (r) => {
-      if (r.path) setPath(r.path)
+      if (r.path) setPath((p) => (p.trim() ? `${p.trimEnd()}\n${r.path}` : r.path!))
     },
   })
 
@@ -62,6 +62,14 @@ export default function NewProject() {
       navigate(`/analysis/${project.id}`)
     },
   })
+  const batch = useMutation({
+    mutationFn: api.createProjects,
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: ['projects'] })
+      void qc.invalidateQueries({ queryKey: ['stats'] })
+      if (r.skipped.length === 0) navigate('/')
+    },
+  })
 
   if (!options || !system.data) {
     if (defaults.isError) return <ErrorNote>{defaults.error.message}</ErrorNote>
@@ -69,34 +77,44 @@ export default function NewProject() {
     return <Spinner />
   }
 
-  const platform = platformOf(url)
+  const lines = (source === 'url' ? url : path).split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const several = lines.length > 1
+  const platform = platformOf(lines[0] ?? '')
+  const badLink = source === 'url' ? lines.find((l) => platformOf(l) === null) : undefined
   const sourceError =
-    source === 'url'
-      ? url.trim() === ''
-        ? 'Paste a video link.'
-        : platform === null
-          ? 'That is not a YouTube, Twitch or Kick link. For other videos, use a local file.'
+    lines.length === 0
+      ? source === 'url' ? 'Paste a video link.' : 'Choose a video file.'
+      : badLink !== undefined
+        ? `${several ? `“${badLink}” is` : 'That is'} not a YouTube, Twitch or Kick link. For other videos, use a local file.`
+        : lines.length > 20
+          ? 'At most 20 videos at once.'
           : null
-      : path.trim() === ''
-        ? 'Choose a video file.'
-        : null
   const problem = sourceError ?? optionsError(options)
   const blocker = source === 'url' ? downloadBlocker(rights.status, rights.creator, rights.note) : null
+
+  const shared = {
+    creator: rights.status === 'own' ? undefined : rights.creator.trim() || undefined,
+    rights_status: rights.status,
+    rights_note: rights.status === 'own' ? undefined : rights.note.trim() || undefined,
+    rights_expires: rights.status === 'own' ? null : rights.expires || null,
+    rights_restrictions: rights.status === 'own' ? undefined : rights.restrictions?.trim() || undefined,
+    options,
+  }
+  const item = (l: string) => (source === 'url' ? { source, url: l } : { source, path: l })
+  const send = (allowDuplicate = false, only?: string[]) => {
+    if (several || only) {
+      batch.mutate({ ...shared, items: (only ?? lines).map(item), allow_duplicate: allowDuplicate })
+      return
+    }
+    create.mutate({ ...shared, ...item(lines[0]), title: title.trim() || undefined,
+      permission_id: permissionId ?? undefined, allow_duplicate: allowDuplicate })
+  }
+  const duplicate = create.isError && create.error.message.startsWith('Already a project')
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (problem) return
-    create.mutate({
-      source,
-      url: source === 'url' ? url.trim() : undefined,
-      path: source === 'local' ? path.trim() : undefined,
-      title: title.trim() || undefined,
-      creator: rights.status === 'own' ? undefined : rights.creator.trim() || undefined,
-      rights_status: rights.status,
-      rights_note: rights.status === 'own' ? undefined : rights.note.trim() || undefined,
-      options,
-      permission_id: permissionId ?? undefined,
-    })
+    send()
   }
 
   return (
@@ -128,16 +146,19 @@ export default function NewProject() {
                 YouTube, Twitch or Kick link
               </label>
               <div className="flex items-center gap-3">
-                <input
+                <textarea
                   id="url"
-                  className="input"
+                  className="input h-auto min-h-10 py-2"
+                  rows={several ? Math.min(lines.length + 1, 8) : 1}
                   placeholder="https://www.youtube.com/watch?v=…"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   autoFocus
                 />
-                {platform && <Badge tone="good">{SOURCE_LABEL[platform]}</Badge>}
+                {platform && !several && <Badge tone="good">{SOURCE_LABEL[platform]}</Badge>}
+                {several && <Badge tone="info">{lines.length} videos</Badge>}
               </div>
+              <p className="hint">One link per line to add several videos: each becomes its own project with the settings below, processed one after another.</p>
               <p className="hint">
                 Public videos and finished stream recordings only. ClipForge does not sign in, so private,
                 members-only and age-restricted videos need to be added as a file instead.
@@ -149,9 +170,10 @@ export default function NewProject() {
                 Video file
               </label>
               <div className="flex gap-2">
-                <input
+                <textarea
                   id="path"
-                  className="input"
+                  className="input h-auto min-h-10 py-2"
+                  rows={several ? Math.min(lines.length + 1, 8) : 1}
                   placeholder="D:\Videos\stream.mp4"
                   value={path}
                   onChange={(e) => setPath(e.target.value)}
@@ -162,12 +184,13 @@ export default function NewProject() {
               </div>
               {pick.isError && <p className="mt-1.5 text-xs text-bad">{pick.error.message}</p>}
               <p className="hint">
-                The file is read where it is, not copied. Supported: {system.data.video_extensions.join(' ')}
+                The file is read where it is, not copied. Browse again, or put one path per line, to add several.
+                Supported: {system.data.video_extensions.join(' ')}
               </p>
             </div>
           )}
 
-          <div className="mt-5">
+          {!several && <div className="mt-5">
             <label className="label" htmlFor="title">
               Project name <span className="font-normal text-faint">(optional)</span>
             </label>
@@ -179,7 +202,7 @@ export default function NewProject() {
               maxLength={300}
               onChange={(e) => setTitle(e.target.value)}
             />
-          </div>
+          </div>}
         </Section>
 
         <Section title="Whose footage is this?">
@@ -212,14 +235,37 @@ export default function NewProject() {
           <OptionsForm value={options} categories={system.data.categories} onChange={setOptions} />
         </Section>
 
-        {create.isError && <ErrorNote>{create.error.message}</ErrorNote>}
+        {create.isError && (
+          <ErrorNote>
+            {create.error.message}
+            {duplicate && (
+              <button type="button" className="btn ml-3 h-8 px-3" onClick={() => send(true)}>Add anyway</button>
+            )}
+          </ErrorNote>
+        )}
+        {batch.isError && <ErrorNote>{batch.error.message}</ErrorNote>}
+        {batch.data && batch.data.skipped.length > 0 && (
+          <div className="rounded-lg border border-line p-3 text-sm">
+            <p>{batch.data.created.length} project(s) added and queued. Not added:</p>
+            <ul className="mt-1 list-disc pl-5 text-soft">
+              {batch.data.skipped.map((s, i) => <li key={i}>{s.item.url ?? s.item.path}: {s.reason}</li>)}
+            </ul>
+            {batch.data.skipped.some((s) => s.duplicate) && (
+              <button type="button" className="btn mt-2" onClick={() => send(true, batch.data!.skipped.filter((s) => s.duplicate).map((s) => (s.item.url ?? s.item.path)!))}>
+                Add the repeated videos anyway
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="flex items-center gap-4 pb-8">
-          <button type="submit" className="btn btn-primary h-10 px-5" disabled={problem !== null || create.isPending}>
-            {create.isPending
+          <button type="submit" className="btn btn-primary h-10 px-5" disabled={problem !== null || create.isPending || batch.isPending}>
+            {create.isPending || batch.isPending
               ? 'Creating…'
-              : source === 'local'
-                ? 'Create project and prepare video'
+              : several
+                ? `Create ${lines.length} projects`
+                : source === 'local'
+                  ? 'Create project and prepare video'
                 : blocker
                   ? 'Save project without downloading'
                   : 'Create project and download'}

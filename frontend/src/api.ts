@@ -1,5 +1,5 @@
 export type StageStatus = 'pending' | 'running' | 'done' | 'failed'
-export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+export type JobStatus = 'queued' | 'running' | 'paused' | 'done' | 'failed' | 'cancelled'
 
 export interface Stage {
   name: string
@@ -19,7 +19,11 @@ export interface Job {
   error: string | null
   created_at: string
   updated_at: string
+  params?: Record<string, unknown>
   stages: Stage[]
+  priority?: number
+  queue_position?: number | null
+  pausing?: boolean
 }
 
 export interface Media {
@@ -34,7 +38,9 @@ export interface Media {
   size_bytes: number | null
 }
 
-export type RightsStatus = 'own' | 'licensed' | 'creator_permission' | 'unverified'
+export type RightsStatus = 'own' | 'licensed' | 'creator_permission' | 'pending' | 'not_authorized' | 'unverified'
+/** What publishing goes by: the recorded status, or `invalid` / `expired` worked out from it. */
+export type PublishStatus = RightsStatus | 'invalid' | 'expired'
 export type SourceKind = 'local' | 'youtube' | 'twitch' | 'kick'
 export type ProjectStatus = 'created' | 'processing' | 'ready' | 'needs_rights' | 'failed'
 
@@ -130,6 +136,106 @@ export interface Weights {
   meaning: Record<string, string>
   source: Record<string, 'ai' | 'measured' | 'ai+measured'>
   note: string
+  model: 'v1' | 'v2' | 'v3'
+  models: string[]
+  v2: WeightSet
+  v3: WeightSet
+}
+
+export interface WeightSet {
+  weights: Record<string, number>
+  defaults: Record<string, number>
+  made_from: Record<string, number> | null
+  made_at: string | null
+  rule: string | null
+}
+
+export type LearningWindow = 'd7' | 'd28'
+export type LearningMetric = 'views' | 'averageViewPercentage' | 'retention3s'
+export interface LearningGroup {
+  value: string
+  n: number
+  median: number | null
+  min: number | null
+  max: number | null
+  rest: { n: number; median: number | null }
+  enough: boolean
+  needs: string | null
+  finding?: string
+  ratio?: number | null
+}
+export interface LearningReport {
+  dimension: string
+  label: string
+  with_figures: number
+  groups: LearningGroup[]
+  findings: string[]
+}
+export interface LearningSuggestion {
+  id: string
+  kind: 'weight' | 'default'
+  model?: string
+  key: string
+  change: string
+  before: unknown
+  after: unknown
+  evidence: { text: string; n: number }
+}
+export interface LearningHistory {
+  n: number
+  at: string
+  action: 'applied' | 'reverted'
+  reverts?: number
+  change: string
+  evidence: { text: string; n: number }
+}
+export interface Experiment {
+  id: number
+  name: string
+  dimension: string
+  a: string
+  b: string
+  note: string
+  status: 'running' | 'ended'
+  started_at: string
+  ends_at: string
+  ended_at?: string
+  days: number
+  result: {
+    arms: Record<'a' | 'b', { value: string; made: number; n: number; median: number | null }>
+    shorts: number
+    conclusion: string
+  }
+}
+export interface Learning {
+  window: LearningWindow
+  metric: LearningMetric
+  published: number
+  with_figures: number
+  thresholds: { insight: number; suggest: number; correlation: number }
+  groups: LearningReport[]
+  correlations: { part: string; n: number; rho: number | null; enough: boolean; needs: string | null }[]
+  caution: string
+  suggestions: LearningSuggestion[]
+  history: LearningHistory[]
+  strategy: { action: string; label: string; value: string; n: number; rest_n: number; text: string; evidence: string }[]
+  experiments: Experiment[]
+  active_experiment: number | null
+  explanation: {
+    patterns: { text: string; based_on: string }[]
+    caveats: string[]
+    by: string
+    made_at: string
+    sent: string
+  } | null
+  dimensions: Record<string, string>
+}
+export interface ExplainPreview {
+  payload: unknown
+  text: string
+  hash: string
+  shorts: number
+  not_sent: string
 }
 
 export interface Signals {
@@ -143,6 +249,178 @@ export interface Signals {
   silences: [number, number][]
   events: { t: number; kind: 'surge' | 'surge_after_silence'; rise_db: number }[]
   cuts: number[]
+  fades: SceneEvent[]
+  camera_moves: SceneEvent[]
+}
+
+/** A transition measured in the picture (never by the AI); confidence is 0-1 where it is known. */
+export interface SceneEvent {
+  kind: 'cut' | 'fade_out' | 'fade_in' | 'camera_move'
+  start: number
+  end: number
+  source: 'measured'
+  confidence: number | null
+  picture_moves?: 'left' | 'right' | 'up' | 'down'
+}
+
+// ---- 11.5: manual clip editor ----
+
+export type Transition = 'cut' | 'crossfade' | 'dip'
+export interface ClipCamera { x: number; y: number; zoom: number; push_in: boolean | null }
+
+export interface EditWord { s: number; e: number; w: string; p: number | null; fixed: string | null; in_clip: boolean }
+
+export interface ClipEdits {
+  edited: boolean
+  problem: string | null
+  layer: { start: number; end: number; words: Record<string, string>; cut_anyway: string[]; caption_style: CaptionStyle | null; music_gap_db: number | null; camera: ClipCamera | null; transition: Transition } | null
+  start: number
+  end: number
+  duration: number
+  segments: [number, number][]
+  ai: { start: number; end: number; segments: [number, number][]; duration: number }
+  words: EditWord[]
+  video_duration: number | null
+}
+
+export interface EditCheck { problems: string[]; blocking: string[]; segments: [number, number][]; duration: number }
+
+export interface ClipRevision {
+  id: number; kind: 'ai' | 'edit' | 'restore'; created_at: string; note: string | null
+  segments: [number, number][] | null; start: number | null; end: number | null; words_fixed: number
+}
+
+// ---- Agent Studio ----
+
+export interface Colour { brightness: number; contrast: number; saturation: number; warmth: number }
+export interface ColourLook { id: string; label: string; colour: Colour }
+export type EffectKind = 'punch' | 'shake' | 'flash'
+export type TextAnimation = 'pop' | 'slide' | 'fade' | 'typewriter' | 'words'
+export type CaptionAnimation = 'pop' | 'slide' | 'fade' | 'build' | 'none'
+export interface PieceEffect { kind: EffectKind; at: number }
+export interface PieceText { text: string; delay: number; seconds: number; animation: TextAnimation; position: 'top' | 'centre' | 'bottom' }
+export interface TimelinePiece {
+  id: string; src_in: number; src_out: number; camera: ClipCamera | null; transition_in: Transition | null
+  move: ClipCamera | null; effects: PieceEffect[]; text: PieceText | null; colour: Colour | null
+}
+
+export interface TimelineDoc {
+  version: number
+  video: { items: TimelinePiece[]; camera: ClipCamera | null; transition: Transition; colour: Colour | null }
+  caption_style: CaptionStyle | null
+  music_gap_db: number | null
+}
+
+export type TimelineOp =
+  | { op: 'ADD_CLIP'; src_in: number; src_out: number; at?: number }
+  | { op: 'TRIM_CLIP'; id: string; src_in?: number; src_out?: number }
+  | { op: 'SPLIT_CLIP'; id: string; at: number }
+  | { op: 'REMOVE_CLIP'; id: string }
+  | { op: 'MOVE_CLIP'; id: string; to: number }
+  | { op: 'SET_CAMERA'; id?: string; camera: ClipCamera | null }
+  | { op: 'SET_TRANSITION'; id?: string; kind: Transition | null }
+  | { op: 'SET_MOVE'; id: string; to: ClipCamera | null }
+  | { op: 'SET_EFFECTS'; id: string; effects: PieceEffect[] }
+  | { op: 'SET_TEXT'; id: string; text: PieceText | null }
+  | { op: 'SET_COLOUR'; id?: string; colour: Colour | null }
+  | { op: 'SET_CAPTION_STYLE'; style: CaptionStyle | null }
+  | { op: 'SET_MUSIC_LEVEL'; gap_db: number | null }
+
+export interface TimelineState {
+  colours: (number[] | null)[]  // one per piece, for the draft: the renderer's own colour matrix
+  looks: ColourLook[]
+  timeline: TimelineDoc
+  segments: [number, number][]
+  duration: number
+  can_undo: boolean
+  can_redo: boolean
+  notes: string[]
+}
+
+export interface RefusedOp { index?: number | null; op: string | null; what?: string; reason: string }
+
+export interface TimelineCheck {
+  ok: boolean
+  timeline: TimelineDoc | null
+  refused: RefusedOp[]
+  problems: string[]
+  duration?: number
+  notes: string[]
+  colours: (number[] | null)[]
+}
+
+export interface DirectorPlan {
+  ok: boolean
+  instruction: string
+  preset: string | null
+  summary: string
+  pieces: { id: string; why: string; src_in: number; src_out: number; transition_in: Transition; zoom: number; said: string; move?: ClipCamera | null; effects?: PieceEffect[]; text?: PieceText | null; colour?: string | null }[]
+  refused: RefusedOp[]
+  problems: string[]
+  duration: number | null
+  notes: string[]
+  not_possible: string[]
+  usage: { model: string; requests: number; seconds: number; input_tokens: number | null; output_tokens: number | null } | null
+  model: string | null
+  stale: boolean
+  applied: boolean
+  replaces_your_edits: boolean
+}
+
+export interface DirectorState {
+  job_id: number | null
+  status: JobStatus | null
+  error: string | null
+  made_at?: string
+  plan: DirectorPlan | null
+  used: { plans: number; requests: number; input_tokens: number; output_tokens: number }
+}
+
+export interface StudioStep {
+  name: string; label: string; status: StageStatus; attempts: number
+  seconds: number | null; peak_mb: number | null
+  ai: { model: string; requests: number; input_tokens: number | null; output_tokens: number | null } | null
+}
+
+export type StudioRun = { job_id: null } | {
+  job_id: number
+  status: JobStatus
+  error: string | null
+  made_at: string
+  instruction: string
+  clip_id: number | null
+  summary: string | null
+  not_possible: string[]
+  notes: string[]
+  refused: RefusedOp[]
+  steps: StudioStep[]
+  totals: { seconds: number; peak_mb: number | null; retries: number; requests: number; input_tokens: number; output_tokens: number }
+}
+
+export interface SceneTrack { id: number; start: number; end: number; samples: number; box: number[] }
+
+export interface ClipPeople {
+  tracks: SceneTrack[]
+  people: { start: number; end: number; people: number }[]
+  most_people: number
+  usual_people: number
+  samples: number
+  speakers?: SpeakerGuess
+}
+
+export interface SpeakerGuess {
+  available: boolean
+  note: string
+  method: string
+  stretches: { start: number; end: number; track: number | null; confidence: number | null; result: string }[]
+  by_track: { track: number; seconds: number; share: number }[]
+}
+
+export interface ProjectScene {
+  note: string
+  video: { available: boolean; measured?: boolean; note: string | null; cuts: SceneEvent[]; fades: SceneEvent[]; camera_moves: SceneEvent[] }
+  clips: { id: number; rank: number; part: number | null; people: ClipPeople | null; note?: string;
+           transitions: { cuts: SceneEvent[]; fades: SceneEvent[]; camera_moves: SceneEvent[] } | null }[]
 }
 
 export interface TranscriptLine {
@@ -150,6 +428,7 @@ export interface TranscriptLine {
   start: number
   end: number
   text: string
+  words?: { s: number; e: number; w: string }[] | null
 }
 
 export interface Transcript {
@@ -163,6 +442,8 @@ export interface RightsRecord {
   rights_status: RightsStatus
   creator?: string
   rights_note?: string
+  rights_expires?: string | null
+  rights_restrictions?: string
 }
 
 export interface ProjectOptions {
@@ -184,13 +465,41 @@ export interface ProjectOptions {
   zoom: boolean
   part_labels: boolean
   credit_tag: boolean
+  required_hashtags?: string[]
+  brand_profile_id?: number | null
+}
+
+export type WatermarkCorner = 'top_right' | 'top_left' | 'bottom_left'
+
+export interface BrandFields {
+  name: string
+  creator_name: string
+  caption_preset: CaptionPreset | null
+  caption_font: string | null
+  caption_color: string | null
+  highlight_color: string | null
+  layout: Layout | null
+  title_tone: string
+  thumbnail_font: string | null
+  thumbnail_color: string | null
+  watermark: { enabled: boolean; corner: WatermarkCorner; opacity: number; size: number }
+}
+
+export interface BrandProfile extends BrandFields {
+  id: number
+  logo: string | null
+  has_logo: boolean
+  fills: { caption_style?: Partial<CaptionStyle>; layout?: Layout }
+  used_by: { id: number; title: string }[]
+  updated_at: string
 }
 
 export type MusicMode = 'auto' | 'off' | 'always'
-export type Layout = 'auto' | 'full' | 'facecam_inset' | 'reaction' | 'split'
+export type Layout = 'auto' | 'stacked' | 'full' | 'facecam_inset' | 'reaction' | 'split'
 
 export const LAYOUT_LABEL: Record<Layout, string> = {
   auto: 'Automatic',
+  stacked: 'Whole picture, stacked',
   full: 'Full screen',
   facecam_inset: 'Gameplay with facecam',
   reaction: 'Facecam reaction',
@@ -206,6 +515,7 @@ export interface ClipFraming {
   samples: number
   detector: boolean
   follow: boolean
+  follows_speaker?: boolean
   zoom_at: number | null
 }
 
@@ -418,7 +728,7 @@ export interface ClipMusic {
   }
 }
 
-export type CaptionPreset = 'viral' | 'bold' | 'minimal' | 'gaming'
+export type CaptionPreset = 'viral' | 'bold' | 'minimal' | 'gaming' | 'reel' | 'podcast' | 'storytelling'
 
 export interface CaptionStyle {
   preset: CaptionPreset
@@ -433,6 +743,11 @@ export interface CaptionStyle {
   words_per_line: number | null
   speed: number | null
   enabled: boolean
+  profanity_filter?: boolean
+  dim_unsure?: boolean
+  translated?: boolean
+  emoji?: boolean
+  animation?: CaptionAnimation | null
 }
 
 export interface PresetValues {
@@ -448,7 +763,7 @@ export interface PresetValues {
   position: number
   uppercase: boolean
   words_per_line: number
-  animation: 'pop' | 'none'
+  animation: CaptionAnimation
   speed: number
 }
 
@@ -464,7 +779,11 @@ export interface CaptionLine {
   words: { s: number; e: number; w: string; p: number }[]
 }
 
+export interface ShownText { at: number; seconds: number; text: string; position: string; note: string | null; overlaps: string[] }
+
 export interface ClipCaptions {
+  texts?: ShownText[]
+  edited_words?: { t: number; heard: string; shown: string }[]
   passed: boolean
   word_count: number
   line_count: number
@@ -477,6 +796,11 @@ export interface ClipCaptions {
   face_share?: number
   label?: { text: string; where: string } | null
   tag?: { text: string; where: string } | null
+  key_words?: string[]
+  chosen_key_words?: string[]
+  translated?: { language: string; by: string } | null
+  emoji?: { shown: { start: number; end: number; code: string; word: string }[]; missing: string[] } | null
+  translation?: { language: string; by: string; at: string; lines: { start: number; end: number; text: string }[] }
 }
 
 export type DurationMode = 'strict' | 'smart' | 'flexible'
@@ -518,6 +842,7 @@ export interface Clip {
   report: ClipReport
   has_preview: boolean
   has_vertical: boolean
+  edited?: boolean
   captions: ClipCaptions | null
   music: ClipMusic | null
   framing: ClipFraming | null
@@ -529,6 +854,34 @@ export interface Clip {
   status: 'cut' | 'rendered' | 'exported'
   review: 'pending' | 'approved' | 'rejected'
   overridden: boolean
+  suggestions?: ClipSuggestions | null
+}
+
+export interface ClipSuggestions {
+  hooks: string[]
+  titles: string[]
+  key_words?: string[]
+  refused_titles: { text: string; problems: string[] }[]
+  captions: { name: string; how: string }[]
+  summary: string
+  ending: string
+  why_watch: string
+  edges: {
+    usable: boolean
+    why: string | null
+    core_start?: number
+    core_end?: number
+    start?: number
+    end?: number
+    duration?: number
+    before?: { start: number; end: number }
+  } | null
+  by: string
+  edited: boolean
+  made_at?: string
+  chosen_title?: string
+  chosen_hook?: string
+  edges_used?: boolean
 }
 
 export interface Project {
@@ -540,6 +893,9 @@ export interface Project {
   creator: string | null
   rights_status: RightsStatus
   rights_note: string | null
+  rights_expires: string | null
+  rights_restrictions: string | null
+  publish_status: PublishStatus
   options: ProjectOptions
   media: Media | null
   source_meta: SourceMeta | null
@@ -583,6 +939,44 @@ export interface SystemInfo {
   video_extensions: string[]
 }
 
+export interface ThumbCandidate {
+  t: number
+  file: string
+  score: number
+  parts: { sharpness: number; brightness: number; face: number; clear: number }
+  notes: string[]
+  faces: number
+}
+
+export interface ThumbDesign {
+  t: number
+  text: string
+  position: 'top' | 'centre' | 'bottom'
+  font: string
+  size: number
+  text_color: string
+  outline: number
+  outline_color: string
+  uppercase: boolean
+  logo: string | null
+}
+
+export interface ThumbState {
+  candidates: ThumbCandidate[]
+  stale: boolean
+  design: ThumbDesign | null
+  files: Record<'landscape' | 'vertical', { width: number; height: number; bytes: number }> | Record<string, never>
+  made_at: string | null
+  youtube: { status: 'sent' | 'refused' | 'failed'; at: string; error?: string } | null
+  video_id: string | null
+  has_final: boolean
+  duration: number | null
+  defaults: ThumbDesign
+  fonts: string[]
+  logos: string[]
+  not_measured: string
+}
+
 export interface NewProject {
   source: 'local' | 'url'
   path?: string
@@ -591,8 +985,11 @@ export interface NewProject {
   creator?: string
   rights_status: RightsStatus
   rights_note?: string
+  rights_expires?: string | null
+  rights_restrictions?: string
   options: ProjectOptions
   permission_id?: number
+  allow_duplicate?: boolean
 }
 
 export type StreamerStatus =
@@ -616,6 +1013,7 @@ export interface Streamer {
   body: string | null
   sent_at: string | null
   followup_at: string | null
+  followup_due: boolean  // a follow-up is ready; it goes only when the owner presses Send follow-up
   reply: { from: string; date: string; snippet: string; text: string } | null
   evidence: string | null
   conditions: string | null
@@ -624,7 +1022,6 @@ export interface Streamer {
 }
 
 export interface OutreachSettings {
-  auto_send: boolean
   daily_limit: number
   spacing_minutes: number
   followup_days: number
@@ -660,12 +1057,183 @@ export interface ApprovedStreamer {
   note: string
 }
 
+export interface TitleSpec {
+  enabled: boolean
+  text: string
+  subtitle: string
+  seconds: number
+  font: string
+  size: number
+  text_color: string
+  subtitle_color: string
+  outline: number
+  outline_color: string
+  shadow: number
+  background: 'none' | 'box' | 'band'
+  background_color: string
+  background_opacity: number
+  position: 'top' | 'centre' | 'bottom'
+  animation_in: 'pop' | 'fade' | 'slide' | 'none'
+  animation_out: 'fade' | 'slide' | 'none'
+  uppercase: boolean
+  accent_bar: boolean
+  logo: string | null
+}
+
+export interface TitlePlaced {
+  shown: boolean
+  seconds: number
+  requested: string
+  position: string
+  size: number
+  moved: string | null
+  face_share: number
+  overlaps: string[]
+  box: [number, number, number, number]
+}
+
+export interface TitleState {
+  title: TitleSpec
+  active: boolean
+  updated_at: string | null
+  in_preview: TitlePlaced | null
+  in_final: TitlePlaced | null
+  render_needed: boolean
+  length: number
+  defaults: TitleSpec
+  presets: Record<string, Partial<TitleSpec> & { label: string }>
+  fonts: string[]
+  logos: string[]
+  limits: { seconds: [number, number]; size: [number, number] }
+}
+
 export class ApiError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  body: unknown
+  constructor(message: string, status: number, body?: unknown) {
     super(message)
     this.status = status
+    this.body = body
   }
+}
+
+
+// ---- Phase 12: analytics and performance -------------------------------------------------------
+
+export type FigureSource = 'actual' | 'estimated' | 'unavailable'
+
+export interface Figure {
+  value: number | null
+  source: FigureSource
+  n?: number
+  of?: number
+  note?: string
+}
+
+export interface AnalyticsState {
+  enabled: boolean
+  connected: boolean
+  state: { last_fetch?: string; last_error?: string | null; last_error_at?: string }
+}
+
+export interface DayFigures {
+  day: string
+  metrics: Record<string, number | null> & { subscriberCount_why?: string | null }
+  sources: Record<string, FigureSource>
+}
+
+export interface PerformanceShort {
+  clip_id: number
+  project_id: number
+  project: string
+  title: string
+  video_id: string
+  url: string | null
+  category: string | null
+  score: number | null
+  status: string
+  public_since: string | null
+  age_days: number | null
+  too_new: boolean
+  fetched: string | null
+  metrics: Record<string, number | null>
+  sources: Record<string, FigureSource>
+  views_per_day: Figure
+}
+
+export interface Performance {
+  analytics: AnalyticsState
+  counts: { generated: number; approved: number; uploaded: number; scheduled: number; public: number }
+  cards: Record<string, Figure>
+  shorts: PerformanceShort[]
+  best: PerformanceShort[]
+  worst: PerformanceShort[]
+  ranked: number
+  series: DayFigures[]
+  totals: DayFigures | null
+  too_new_days: number
+  has_data: boolean
+}
+
+export interface ThresholdProgress {
+  label: string
+  target: number
+  days: number
+  current: number | null
+  source: FigureSource
+  percent: number | null
+  remaining: number | null
+  needed_per_day?: number
+  per_day_now?: number | null
+  met?: boolean
+}
+
+export interface MonetizationProgram {
+  id: string
+  group: 'entry' | 'ongoing'
+  name: string
+  from: string | null
+  until: string | null
+  source: string
+  note: string | null
+  applies: 'current' | 'upcoming' | 'ended'
+  subscribers?: ThresholdProgress
+  uploads?: ThresholdProgress
+  paths: ThresholdProgress[]
+}
+
+export interface Monetization {
+  as_of: string | null
+  last_checked: string
+  check_again: boolean
+  stale_days: number
+  sources: string[]
+  programs: MonetizationProgram[]
+  disclaimer: string
+}
+
+export interface DailyClip {
+  clip_id: number
+  project_id: number
+  project: string
+  score: number | null
+  category: string | null
+  title: string | null
+  duration: number | null
+  quality?: number | null
+}
+
+export interface Daily {
+  date: string
+  target: { per_day: number; today: number; note: string }
+  candidates: { moment_id: number; project_id: number; project: string; score: number; category: string;
+    start: number; end: number; reason: string; excerpt: string }[]
+  review: DailyClip[]
+  review_total: number
+  ready: DailyClip[]
+  ready_total: number
+  scheduled: { clip_id: number; project_id: number; project: string; title: string | null; publish_at: string }[]
+  recent: PerformanceShort[]
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -685,7 +1253,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
         ? body.error
         : `Request failed (${res.status})`
-    throw new ApiError(message, res.status)
+    throw new ApiError(message, res.status, body)
   }
   return body as T
 }
@@ -708,6 +1276,7 @@ export const api = {
     request<Project>(`/api/projects/${id}/rights`, { method: 'PATCH', body: JSON.stringify(r) }),
   attachFile: (id: number, path: string) => post<Project>(`/api/projects/${id}/attach`, { path }),
   signals: (id: number) => request<Signals>(`/api/projects/${id}/signals`),
+  scene: (id: number) => request<ProjectScene>(`/api/projects/${id}/scene`),
   transcript: (id: number) => request<Transcript>(`/api/projects/${id}/transcript`),
   analyze: (id: number) => post<Project>(`/api/projects/${id}/analyze`),
   moments: (id: number) => request<Moment[]>(`/api/projects/${id}/moments`),
@@ -757,6 +1326,96 @@ export const api = {
   publishShort: (projectId: number, clipId: number, privacy: 'public' | 'unlisted' | 'private', title: string) =>
     post<Clip>(`/api/projects/${projectId}/clips/${clipId}/publish`, { privacy, title, confirm: true }),
   schedule: () => request<ScheduleStatus>('/api/schedule'),
+  title: (projectId: number, clipId: number) => request<TitleState>(`/api/projects/${projectId}/clips/${clipId}/title`),
+  saveTitle: (projectId: number, clipId: number, t: TitleSpec) =>
+    request<TitleState>(`/api/projects/${projectId}/clips/${clipId}/title`, { method: 'PUT', body: JSON.stringify(t) }),
+  titlePreview: async (projectId: number, clipId: number, t: TitleSpec, at: number): Promise<{ url: string; moved: string | null }> => {
+    const res = await fetch(`/api/projects/${projectId}/clips/${clipId}/title/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: t, at }),
+    })
+    if (!res.ok) {
+      const body: unknown = await res.json().catch(() => null)
+      const msg = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : `Preview failed (${res.status})`
+      throw new ApiError(msg, res.status)
+    }
+    return { url: URL.createObjectURL(await res.blob()), moved: res.headers.get('X-Title-Moved') }
+  },
+  uploadTitleLogo: async (projectId: number, file: File): Promise<{ logo: string; logos: string[] }> => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch(`/api/projects/${projectId}/title/logo`, { method: 'POST', body: form })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      const msg = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : `Upload failed (${res.status})`
+      throw new ApiError(msg, res.status)
+    }
+    return body as { logo: string; logos: string[] }
+  },
+  titleLogoUrl: (projectId: number, name: string) => `/api/projects/${projectId}/title/logo/${encodeURIComponent(name)}`,
+  brands: () => request<BrandProfile[]>('/api/brand'),
+  createBrand: (b: BrandFields) => post<BrandProfile>('/api/brand', b),
+  updateBrand: (id: number, b: Partial<BrandFields>) =>
+    request<BrandProfile>(`/api/brand/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+  deleteBrand: (id: number, confirm = false) =>
+    request<{ deleted: number }>(`/api/brand/${id}${confirm ? '?confirm=true' : ''}`, { method: 'DELETE' }),
+  uploadBrandLogo: async (id: number, file: File): Promise<BrandProfile> => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch(`/api/brand/${id}/logo`, { method: 'POST', body: form })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      const msg = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : `Upload failed (${res.status})`
+      throw new ApiError(msg, res.status)
+    }
+    return body as BrandProfile
+  },
+  brandLogoUrl: (id: number, v: string) => `/api/brand/${id}/logo?v=${encodeURIComponent(v)}`,
+  clipEdits: (projectId: number, clipId: number) => request<ClipEdits>(`/api/projects/${projectId}/clips/${clipId}/edits`),
+  checkEdits: (projectId: number, clipId: number, start: number, end: number) =>
+    post<EditCheck>(`/api/projects/${projectId}/clips/${clipId}/edits/validate`, { start, end }),
+  saveEdits: (projectId: number, clipId: number, body: { start: number; end: number; words: Record<string, string>; cut_anyway: boolean; caption_style: CaptionStyle | null; music_gap_db: number | null; camera: ClipCamera | null; transition: Transition }) =>
+    request<{ job: Job; recorded_problems: string[] }>(`/api/projects/${projectId}/clips/${clipId}/edits`, { method: 'PUT', body: JSON.stringify(body) }),
+  timeline: (projectId: number, clipId: number) => request<TimelineState>(`/api/projects/${projectId}/clips/${clipId}/timeline`),
+  checkTimeline: (projectId: number, clipId: number, ops: TimelineOp[]) =>
+    post<TimelineCheck>(`/api/projects/${projectId}/clips/${clipId}/timeline/check`, { ops }),
+  applyTimeline: (projectId: number, clipId: number, ops: TimelineOp[], cutAnyway: boolean) =>
+    post<TimelineState>(`/api/projects/${projectId}/clips/${clipId}/timeline/ops`, { ops, cut_anyway: cutAnyway }),
+  stepTimeline: (projectId: number, clipId: number, to: 'undo' | 'redo') =>
+    post<TimelineState>(`/api/projects/${projectId}/clips/${clipId}/timeline/${to}`),
+  transcriptWords: (id: number) => request<Transcript>(`/api/projects/${id}/transcript?words=true`),
+  directorPresets: () => request<{ id: string; name: string; how: string }[]>('/api/projects/director/presets'),
+  director: (projectId: number, clipId: number) => request<DirectorState>(`/api/projects/${projectId}/clips/${clipId}/director`),
+  planEdit: (projectId: number, clipId: number, instruction: string, preset: string | null) =>
+    post<Job>(`/api/projects/${projectId}/clips/${clipId}/director/plan`, { instruction, preset }),
+  studioRun: (projectId: number) => request<StudioRun>(`/api/projects/${projectId}/studio/run`),
+  startStudioRun: (projectId: number, instruction: string, preset: string | null) =>
+    post<Job>(`/api/projects/${projectId}/studio/run`, { instruction, preset }),
+  applyPlan: (projectId: number, clipId: number, jobId: number, cutAnyway: boolean) =>
+    post<TimelineState>(`/api/projects/${projectId}/clips/${clipId}/director/apply`, { job_id: jobId, cut_anyway: cutAnyway }),
+  clipRevisions: (projectId: number, clipId: number) => request<ClipRevision[]>(`/api/projects/${projectId}/clips/${clipId}/revisions`),
+  restoreClip: (projectId: number, clipId: number, to: 'ai' | 'revision', revisionId?: number) =>
+    post<{ job: Job }>(`/api/projects/${projectId}/clips/${clipId}/restore`, { to, revision_id: revisionId ?? null }),
+  setKeyWords: (projectId: number, clipId: number, words: string[]) =>
+    request<{ key_words: string[]; not_said: string[] }>(`/api/projects/${projectId}/clips/${clipId}/key-words`,
+      { method: 'PUT', body: JSON.stringify({ words }) }),
+  translate: (projectId: number, language: string, clipIds: number[]) =>
+    post<Job>(`/api/projects/${projectId}/translate`, { language, consent: true, clip_ids: clipIds }),
+  deleteTranslation: (projectId: number, clipId: number) =>
+    request<{ deleted: boolean }>(`/api/projects/${projectId}/clips/${clipId}/translation`, { method: 'DELETE' }),
+  thumbnail: (projectId: number, clipId: number) =>
+    request<ThumbState>(`/api/projects/${projectId}/clips/${clipId}/thumbnail`),
+  thumbnailCandidates: (projectId: number, clipId: number) =>
+    post<ThumbState>(`/api/projects/${projectId}/clips/${clipId}/thumbnail/candidates`),
+  saveThumbnail: (projectId: number, clipId: number, d: ThumbDesign) =>
+    request<ThumbState>(`/api/projects/${projectId}/clips/${clipId}/thumbnail`, { method: 'PUT', body: JSON.stringify(d) }),
+  sendThumbnail: (projectId: number, clipId: number) =>
+    post<ThumbState>(`/api/projects/${projectId}/clips/${clipId}/thumbnail/youtube`),
+  thumbFrameUrl: (projectId: number, clipId: number, file: string) =>
+    `/api/projects/${projectId}/clips/${clipId}/thumbnail/frames/${file}`,
+  thumbImageUrl: (projectId: number, clipId: number, format: 'landscape' | 'vertical', v: string) =>
+    `/api/projects/${projectId}/clips/${clipId}/thumbnail.jpg?format=${format}&v=${encodeURIComponent(v)}`,
   story: (projectId: number, clipId: number) => request<Story>(`/api/projects/${projectId}/clips/${clipId}/story`),
   draftStory: (projectId: number, clipId: number) => post<Story>(`/api/projects/${projectId}/clips/${clipId}/story/draft`),
   saveStory: (projectId: number, clipId: number, s: unknown) =>
@@ -804,13 +1463,21 @@ export const api = {
   updateCaptions: (projectId: number, style: CaptionStyle) =>
     request<Project>(`/api/projects/${projectId}/captions`, { method: 'PATCH', body: JSON.stringify(style) }),
   weights: () => request<Weights>('/api/settings/weights'),
-  saveWeights: (w: Record<string, number>) =>
-    request<Weights>('/api/settings/weights', { method: 'PUT', body: JSON.stringify(w) }),
+  saveWeights: (w: Record<string, number>, model: 'v1' | 'v2' | 'v3' = 'v1') =>
+    request<Weights>(`/api/settings/weights?model=${model}`, { method: 'PUT', body: JSON.stringify(w) }),
+  setScoreModel: (model: 'v1' | 'v2' | 'v3') =>
+    request<Weights>('/api/settings/score-model', { method: 'PUT', body: JSON.stringify({ model }) }),
   jobs: (projectId?: number) =>
     request<Job[]>(projectId === undefined ? '/api/jobs' : `/api/jobs?project_id=${projectId}`),
   selfTest: (stageSeconds: number) => post<Job>('/api/jobs/selftest', { stage_seconds: stageSeconds }),
   cancelJob: (id: number) => post<Job>(`/api/jobs/${id}/cancel`),
   retryJob: (id: number) => post<Job>(`/api/jobs/${id}/retry`),
+  pauseJob: (id: number) => post<Job>(`/api/jobs/${id}/pause`),
+  resumeJob: (id: number) => post<Job>(`/api/jobs/${id}/resume`),
+  setJobPriority: (id: number, priority: number) => post<Job>(`/api/jobs/${id}/priority`, { priority }),
+  createProjects: (body: Omit<NewProject, 'source' | 'path' | 'url' | 'title'> & {
+    items: { source: 'local' | 'url'; path?: string; url?: string }[]
+  }) => post<{ created: Project[]; skipped: { item: { path?: string; url?: string }; reason: string; duplicate: boolean }[] }>('/api/projects/batch', body),
   outreach: () => request<OutreachStatus>('/api/outreach'),
   outreachSettings: (s: Partial<OutreachSettings>) =>
     request<OutreachStatus>('/api/outreach/settings', { method: 'PUT', body: JSON.stringify(s) }),
@@ -827,6 +1494,38 @@ export const api = {
     request<Streamer>(`/api/streamers/${id}`, { method: 'PATCH', body: JSON.stringify(s) }),
   sendStreamer: (id: number) => post<Streamer>(`/api/streamers/${id}/send`),
   checkStreamer: (id: number) => post<Streamer>(`/api/streamers/${id}/check`),
+  followupStreamer: (id: number) => post<Streamer>(`/api/streamers/${id}/followup`),
+  performance: () => request<Performance>('/api/analytics/performance'),
+  learning: (window: LearningWindow, metric: LearningMetric) =>
+    request<Learning>(`/api/learning?window=${window}&metric=${metric}`),
+  applyLearning: (id: string, window: LearningWindow, metric: LearningMetric) =>
+    post<{ applied: LearningHistory }>('/api/learning/apply', { id, window, metric }),
+  revertLearning: (n: number) => post<{ reverted: LearningHistory }>(`/api/learning/history/${n}/revert`),
+  explainPreview: (window: LearningWindow, metric: LearningMetric) =>
+    request<ExplainPreview>(`/api/learning/explain/preview?window=${window}&metric=${metric}`),
+  explain: (hash: string, window: LearningWindow, metric: LearningMetric) =>
+    post<Job>('/api/learning/explain', { consent: true, hash, window, metric }),
+  deleteExplanation: () => request<{ deleted: boolean }>('/api/learning/explain', { method: 'DELETE' }),
+  startExperiment: (e: { name: string; dimension: string; a: string; b: string; days: number; note: string }) =>
+    post<Experiment>('/api/learning/experiments', e),
+  endExperiment: (id: number) => post<Experiment>(`/api/learning/experiments/${id}/end`),
+  suggestHooks: (projectId: number, clipIds: number[]) =>
+    post<Job>(`/api/projects/${projectId}/suggest-hooks`, { clip_ids: clipIds }),
+  editSuggestions: (projectId: number, clipId: number, edit: Partial<Pick<ClipSuggestions, 'hooks' | 'titles' | 'summary' | 'ending' | 'why_watch'>>) =>
+    request<Clip>(`/api/projects/${projectId}/clips/${clipId}/suggestions`, { method: 'PATCH', body: JSON.stringify(edit) }),
+  useSuggestion: (projectId: number, clipId: number, kind: 'title' | 'hook' | 'edges' | 'edges_undo', text?: string) =>
+    post<Clip & { note: string | null }>(`/api/projects/${projectId}/clips/${clipId}/suggestions/use`, { kind, text }),
+  monetization: () => request<Monetization>('/api/analytics/monetization'),
+  daily: () => request<Daily>('/api/analytics/daily'),
+  setDailyTarget: (per_day: number) =>
+    request<Daily>('/api/analytics/daily/target', { method: 'PUT', body: JSON.stringify({ per_day }) }),
+  analyticsCollection: (enabled: boolean) =>
+    request<AnalyticsState>('/api/analytics/collection', { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  analyticsConnect: () => post<{ url: string }>('/api/analytics/connect'),
+  analyticsDisconnect: () => post<AnalyticsState>('/api/analytics/disconnect'),
+  analyticsFetch: (refresh: boolean) =>
+    post<{ cached: boolean; job_id: number | null }>('/api/analytics/fetch', { refresh }),
+  analyticsDeleteAll: () => request<AnalyticsState>('/api/analytics', { method: 'DELETE' }),
   lookupStreamer: (id: number) => post<Streamer>(`/api/streamers/${id}/lookup`),
   approveStreamer: (id: number, evidence: string, conditions: string) =>
     post<Streamer>(`/api/streamers/${id}/approve`, { evidence, conditions }),

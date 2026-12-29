@@ -87,6 +87,14 @@ function Timeline({
           {signals.cuts.map((t, i) => (
             <line key={i} x1={px(t)} x2={px(t)} y1={90} y2={116} className="stroke-ink/25" strokeWidth={1} vectorEffect="non-scaling-stroke" />
           ))}
+          {(signals.fades ?? []).map((f, i) => (
+            <rect key={`f${i}`} x={px(f.start)} y={90} width={Math.max(px(f.end) - px(f.start), 1)} height={26}
+              className="fill-ink/15"><title>{f.kind === 'fade_out' ? 'Fade to black' : 'Fade up from black'} (measured)</title></rect>
+          ))}
+          {(signals.camera_moves ?? []).map((m, i) => (
+            <rect key={`m${i}`} x={px(m.start)} y={110} width={Math.max(px(m.end) - px(m.start), 1.5)} height={6}
+              className="fill-info"><title>Sudden camera move (measured)</title></rect>
+          ))}
           {moments.map((mo) => (
             <rect
               key={mo.id}
@@ -154,6 +162,16 @@ function Timeline({
         <span className="flex items-center gap-1.5">
           <span className="h-3 w-px bg-ink/40" /> Scene change ({signals.cuts.length})
         </span>
+        {(signals.fades?.length ?? 0) > 0 && (
+          <span className="flex items-center gap-1.5">
+            <span className="size-2.5 rounded-sm bg-ink/15" /> Fade ({signals.fades.length})
+          </span>
+        )}
+        {(signals.camera_moves?.length ?? 0) > 0 && (
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-4 rounded-sm bg-info" /> Sudden camera move ({signals.camera_moves.length})
+          </span>
+        )}
       </div>
     </div>
   )

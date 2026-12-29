@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import Clip, Project, iso, utcnow
-from .rights import PUBLISHABLE, rights_record
+from .rights import PUBLISHABLE, publish_status, rights_record
 
 
 def safe_name(text: str, limit: int = 60) -> str:
@@ -81,18 +81,26 @@ def export_clip(exports_dir: Path, project: Project, clip: Clip, override: bool 
     video = folder / f"{stem}.mp4"
     for old in folder.iterdir():  # an earlier export of this clip under an older title
         same_clip = old.name.startswith(prefix) and ((clip.parts or 1) > 1 or not old.name[len(prefix):].startswith("part"))
-        if same_clip and old.stem != stem and old.suffix in (".mp4", ".txt", ".json"):
+        if same_clip and old.stem != stem and old.suffix in (".mp4", ".txt", ".json", ".jpg"):
             old.unlink(missing_ok=True)
     _copy(Path(final["file"]), video)
+    thumbs = []  # the owner's thumbnail (11.4), if one was made: 1280x720 for YouTube, and the vertical one
+    for fmt, suffix in (("landscape", "_thumbnail"), ("vertical", "_thumbnail_vertical")):
+        made = ((clip.thumbnail or {}).get("files") or {}).get(fmt) or {}
+        src = Path(made["path"]) if made.get("path") else None
+        if src is not None and src.is_file():
+            _copy(src, folder / f"{stem}{suffix}.jpg")
+            thumbs.append(f"{stem}{suffix}.jpg")
 
     rights = rights_record(project)
-    may_publish = project.rights_status in PUBLISHABLE
+    may_publish = publish_status(project) in PUBLISHABLE
     qc = final.get("qc") or {}
     record = {
         "title": meta["title"], "description": meta["description"], "hashtags": meta.get("hashtags") or [],
         "pinned_comment": meta.get("pinned_comment"), "text_written_by": meta.get("by"),
         "edited_by_owner": bool(meta.get("edited")),
         "video": video.name,
+        "thumbnails": thumbs,
         "clip": {"rank": clip.rank, "part": clip.part, "parts": clip.parts, "category": clip.category,
                  "viral_score": clip.score, "duration": final.get("duration"),
                  "from_original": [[round(a, 2), round(b, 2)] for a, b in (clip.segments or [])]},
@@ -115,5 +123,5 @@ def export_clip(exports_dir: Path, project: Project, clip: Clip, override: bool 
     (folder / f"{stem}.txt").write_text(text, encoding="utf-8")
     (folder / f"{stem}.json").write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "rights.json").write_text(json.dumps(rights, indent=2, ensure_ascii=False), encoding="utf-8")
-    return {"folder": str(folder), "video": video.name, "files": [video.name, f"{stem}.txt", f"{stem}.json"],
+    return {"folder": str(folder), "video": video.name, "files": [video.name, f"{stem}.txt", f"{stem}.json", *thumbs],
             "exported_at": record["exported_at"], "may_publish": may_publish}

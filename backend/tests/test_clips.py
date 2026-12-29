@@ -112,7 +112,7 @@ def test_a_moment_becomes_a_clip_cut_on_whole_sentences(client, settings, story,
     assert project["status"] == "ready" and project["status_detail"] is None
     assert project["analysis"]["clips"] == {
         "made": 1, "not_valid": 0, "duplicates_dropped": 0, "multi_part_moments": 0,
-        "target_seconds": 10.0, "mode": "smart", "split": False,
+        "target_seconds": 10.0, "mode": "smart", "split": False, "edits_kept": 0, "edits_dropped": 0,
     }
     assert project["clip_count"] == 1
 

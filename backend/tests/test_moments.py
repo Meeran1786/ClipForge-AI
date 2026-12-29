@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -65,7 +66,8 @@ def wait_job_done(client, project_id: int) -> dict:
 def test_default_weights_cover_every_part_and_sum_to_one():
     assert set(m.DEFAULT_WEIGHTS) == set(m.SCORE_KEYS) == set(SUBSCORES) | set(m.MEASURED)
     assert sum(m.DEFAULT_WEIGHTS.values()) == pytest.approx(1.0)
-    assert set(m.SCORE_SOURCE) == set(m.SCORE_KEYS) and set(m.SUBSCORE_MEANING) == set(m.SCORE_KEYS)
+    # they also describe model 2's parts (payoff, dialogue, activity), so they cover every key of either model
+    assert set(m.SCORE_SOURCE) == set(m.SUBSCORE_MEANING) == set(m.V3_KEYS) and set(m.SCORE_KEYS) <= set(m.V2_KEYS) <= set(m.V3_KEYS)
 
 
 def test_viral_score_is_the_weighted_average_of_the_parts_a_moment_has():
@@ -539,6 +541,100 @@ def test_all_models_failing_is_one_clear_error(settings, tmp_path, monkeypatch):
         AgyReasoner(settings).ask_json("t", {})
 
 
+LISTING = (
+    "Fetching available models...\n"
+    "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+    "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n"
+    "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+    "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
+)
+
+
+def test_offered_models_are_read_from_the_listing_steadiest_first():
+    assert providers.offered_models(LISTING) == [
+        "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low"]
+    assert providers.offered_models("Fetching available models...\n") == []
+
+
+def test_models_the_tool_no_longer_offers_fall_back_to_its_own_list(settings, tmp_path, monkeypatch):
+    """The 2026-12-06 failure: the configured names were dropped by the tool."""
+    exe = tmp_path / "agy.exe"
+    exe.write_bytes(b"")
+    settings.agy_path = str(exe)
+    settings.agy_models = "claude-sonnet-4-6,gemini-3.8-flash-medium"
+    used: list[str] = []
+
+    def fake_run(cmd, cwd, timeout, check):
+        if cmd[1:] == ["models"]:
+            used.append("<list>")
+            return 0, LISTING
+        model = cmd[cmd.index("--model") + 1]
+        used.append(model)
+        if not model.startswith("gemini-4-hydrogen"):
+            return 1, json.dumps({"status": "ERROR", "error": (
+                f'invalid model selection (--model "{model}" --effort ""): model {model} '
+                "is not recognized as a known model or custom model in settings")})
+        return 0, json.dumps({"status": "SUCCESS", "structured_output": {"ok": model}})
+
+    monkeypatch.setattr(providers, "run_cli", fake_run)
+    reasoner = AgyReasoner(settings)
+    assert reasoner.ask_json("t", {}) == {"ok": "gemini-4-hydrogen-high"}
+    assert used == ["claude-sonnet-4-6", "gemini-3.8-flash-medium", "<list>", "gemini-4-hydrogen-high"]
+    assert reasoner.name == "agy:gemini-4-hydrogen-high"
+    assert reasoner.ask_json("again", {}) == {"ok": "gemini-4-hydrogen-high"}
+    assert used[-1] == "gemini-4-hydrogen-high", "the model that worked is used straight away next time"
+
+
+def test_other_failures_do_not_switch_to_unlisted_models(settings, tmp_path, monkeypatch):
+    exe = tmp_path / "agy.exe"
+    exe.write_bytes(b"")
+    settings.agy_path = str(exe)
+    settings.agy_models = "model-a"
+    cmds: list[list[str]] = []
+
+    def fake_run(cmd, cwd, timeout, check):
+        cmds.append(cmd)
+        return 3, json.dumps({"status": "ERROR", "error": "No capacity available"})
+
+    monkeypatch.setattr(providers, "run_cli", fake_run)
+    with pytest.raises(AIError, match="No capacity"):
+        AgyReasoner(settings).ask_json("t", {})
+    assert all(c[1:] != ["models"] for c in cmds)
+
+
+def test_clipforge_can_use_its_own_agy_sign_in(settings, tmp_path, monkeypatch):
+    """CLIPFORGE_AGY_HOME: AGY runs with its own home and file-kept sign-in, not the PC's shared one."""
+    exe = tmp_path / "agy.exe"
+    exe.write_bytes(b"")
+    settings.agy_path = str(exe)
+    settings.agy_models = "model-a"
+    envs: list[dict | None] = []
+
+    def fake_run(cmd, cwd, timeout, check, env=None):
+        envs.append(env)
+        return 0, json.dumps({"status": "SUCCESS", "structured_output": {"ok": True}})
+
+    monkeypatch.setattr(providers, "run_cli", fake_run)
+    assert AgyReasoner(settings).ask_json("t", {}) == {"ok": True}
+    assert envs == [None], "without the setting, the shared sign-in is used as before"
+
+    home = tmp_path / "agy_home"
+    settings.agy_home = home
+    assert AgyReasoner(settings).ask_json("t", {}) == {"ok": True}
+    env = envs[-1]
+    assert home.is_dir()
+    assert env["USERPROFILE"] == env["HOME"] == str(home)
+    assert env["SSH_CONNECTION"] and env["SSH_TTY"], "marks the run so AGY keeps its sign-in in a file"
+    assert env.get("PATH") == os.environ.get("PATH"), "the rest of the environment is kept"
+
+    def not_signed_in(cmd, cwd, timeout, check, env=None):
+        return 1, json.dumps({"status": "ERROR", "error": "error getting token source: You are not logged into Antigravity."})
+
+    monkeypatch.setattr(providers, "run_cli", not_signed_in)
+    with pytest.raises(AIError, match="run clipforge-agy.cmd"):
+        AgyReasoner(settings).ask_json("t", {})
+
+
 def test_a_missing_tool_is_reported_as_unavailable(settings, tmp_path, monkeypatch):
     settings.agy_path = str(tmp_path / "missing.exe")
     monkeypatch.setattr(providers.shutil, "which", lambda _name: None)
@@ -551,3 +647,31 @@ def test_the_api_route_needs_a_key(settings, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     with pytest.raises(AIUnavailable, match="GEMINI_API_KEY"):
         providers.make_reasoner(settings)
+
+
+# ---- Watch benchmark fixes (2026-12-08) ------------------------------------------------
+
+
+def test_the_frame_sheet_has_a_frame_just_after_every_scene_cut():
+    times = m.sheet_times(53.0, 74.3, cuts=[58.25, 70.75, 80.0])
+    assert len(times) == m.SHEET_FRAMES == 12 and times == sorted(times)
+    assert 58.65 in times and 71.15 in times, "the new shot after each cut, inside the moment"
+    assert all(53.0 <= t <= 74.3 for t in times)
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert min(gaps) > 0.5, "no two frames almost the same"
+    many = m.sheet_times(0.0, 60.0, cuts=[float(c) for c in range(2, 60, 3)])
+    assert len(many) == 12, "a busy stretch: at most half the frames go to cuts"
+    assert m.sheet_times(10.0, 22.0) == [10.5 + k for k in range(12)], "no cuts: spread evenly"
+
+
+def test_the_picture_check_gets_the_frame_times_and_reads_on_screen_text(settings, fake_ai, sample_video, tmp_path):
+    fake_ai.visual_answer = lambda ids: {"moments": [
+        {"id": i, "seen": "A person reacts at a desk.", "picture_useful": True, "keep": True, "category": "funny",
+         "scores": scores(6), "reaction": True, "gameplay": False, "on_screen": "ELIMINATED!"} for i in ids]}
+    ranked, _notes, _ = run_detection(settings, fake_ai, sample_video, tmp_path, cuts=[0.5])
+    task = fake_ai.visual_tasks[0]
+    assert "12 frames in time order" in task and "taken at 0:00" in task
+    assert '"on_screen"' in task and "never guess it" in task
+    assert "on_screen" in m.VISUAL_SCHEMA["properties"]["moments"]["items"]["required"]
+    [moment] = ranked
+    assert moment.visual == "A person reacts at a desk. On screen: ELIMINATED!"

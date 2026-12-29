@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import shutil
 import tempfile
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from .ai import make_reasoner
@@ -32,31 +33,48 @@ from .analysis.transcript import (
     read_audio,
     tighten,
     transcribe_span,
+    unworded,
 )
 from .analysis.video_signals import analyse_video
 from .ingest import PLATFORM_LABELS, IngestRefused, source_for
 from .jobs.engine import Pipeline, StageContext, StageDef
+from . import brand as brand_mod
+from . import caption_emoji as emoji_mod
+from . import scene as scene_mod
+from . import clip_edits as edits_mod
+from . import timeline as timeline_mod
+from . import director as director_mod
+from .measure import Measured
+from . import analytics
+from . import hooks as hooks_mod
+from . import learning as learning_mod
 from . import metadata as md
 from . import moment_quality
 from . import qc
 from . import youtube as yt
 from .ai.base import AIError
 from . import story as story_mod
-from .captions import build_captions, clip_words, credit_tag_text, label_size, part_label_text, tag_size, to_ass
+from . import title_overlay as title_mod
+from . import motion_text as text_mod
+from .captions import (build_captions, clip_words, credit_tag_text, label_size, part_label_text, tag_size, to_ass,
+                       unworded_check)
 from .duration import ClipPlan, Context, DurationSettings, Word, plan_moment
 from .framing import (
     LAYOUT_LABELS,
+    Box,
     OUT_H,
     OUT_W,
     FramePlan,
     decode_size,
     drawer,
+    faces_in_output,
     find_facecam,
     letterbox,
     make_detector,
     place_text,
     plan_clip,
     samples_from_json,
+    scan_has_mouth,
     samples_to_json,
     scan_faces,
     snap_to_overlay,
@@ -71,6 +89,7 @@ from .media import (
     make_thumbnail,
     measure_loudness,
     probe_media,
+    read_frames,
     render_framed,
     replace_audio,
     render_music_stem,
@@ -78,11 +97,12 @@ from .media import (
     run,
     tool_version,
 )
+from .media import _filter_path
 from datetime import timedelta
 
 from . import outreach
 from . import schedule as schedule_mod
-from .models import Clip, Job, Moment, Project, Setting, Streamer, Track, TranscriptSegment, iso, utcnow
+from .models import Clip, ClipRevision, Job, Moment, Project, Setting, Streamer, Track, TranscriptSegment, iso, utcnow
 from .music import (
     MIN_GAP_DB,
     TrackInfo,
@@ -100,10 +120,13 @@ from .music import (
     write_envelope,
 )
 from .schemas import ProjectOptions, normalise_options
-from .moments import Line, clean_weights, detect_moments
+from .moments import (SCORE_MODELS, Line, clean_weights, clean_weights_v2, clean_weights_v3, detect_moments,
+                      v2_weights_from, v3_weights_from)
 from .moments import select as pick_selected
-from .rights import download_blocker, write_rights_file
+from .rights import download_blocker, publish_refusal, publish_status, write_rights_file
 
+
+log = logging.getLogger("clipforge.pipelines")
 
 def default_link_title(kind: str) -> str:
     """Placeholder name for a link project until the platform tells us the real title."""
@@ -332,9 +355,11 @@ def _video_signals(ctx: StageContext) -> dict:
     data = analyse_video(ctx.settings, Path(proxy), duration, lambda f: ctx.report(f, "Looking for scene changes"))
     out = ctx.settings.project_dir(ctx.project_id) / "video_signals.json"
     out.write_text(json.dumps(data), encoding="utf-8")
-    summary = {"cuts": len(data["cuts"])}
+    summary = {"cuts": len(data["cuts"]), "fades": len(data["fades"]), "camera_moves": len(data["camera_moves"])}
     _note_analysis(ctx, "video", summary)
-    ctx.report(1.0, f"{summary['cuts']} scene changes")
+    _note_analysis(ctx, "scene", {**summary, "source": "measured", "seen_in": "sampled frames"})
+    ctx.report(1.0, f"{summary['cuts']} scene changes, {summary['fades']} fades, "
+                    f"{summary['camera_moves']} sudden camera moves")
     return summary
 
 
@@ -385,6 +410,7 @@ def _transcript(ctx: StageContext) -> dict:
                 rows, heard = transcribe_span(transcriber, audio, a, b, language, tick, total, loudness, hop, split)
                 language = language or heard
                 rows = tighten(rows, silences)
+                missed = _unworded_speech(transcriber, audio, a, b, rows)
                 with ctx.session() as s:
                     project = s.get(Project, ctx.project_id)
                     s.add_all(
@@ -396,6 +422,7 @@ def _transcript(ctx: StageContext) -> dict:
                     state = {
                         "plan": [list(c) for c in plan], "chunks_done": i + 1, "lines": lines,
                         "language": language, "model": transcriber.name, "done": i + 1 == len(plan),
+                        "unworded": list(state.get("unworded") or []) + missed,
                     }
                     # the chunk's lines and the "chunk finished" mark are saved together
                     project.analysis = {**(project.analysis or {}), "transcript": state}
@@ -415,12 +442,105 @@ def _transcript(ctx: StageContext) -> dict:
     return {"lines": lines, "language": language}
 
 
-WEIGHTS_KEY = "score_weights"
+def _unworded_speech(transcriber, audio: str, a: float, b: float, rows: list[dict]) -> list[list[float]]:
+    """Stretches of [a, b] where a voice is heard but the speech model wrote no words (see `unworded`).
+
+    Only a check: if it cannot run (a stand-in model, low memory), the transcript is kept without it.
+    """
+    heard_speech = getattr(transcriber, "heard_speech", None)
+    if not callable(heard_speech):
+        return []
+    try:
+        return unworded(heard_speech(read_audio(audio, a, b), a), rows)
+    except Exception as exc:  # noqa: BLE001 - the transcript itself is fine
+        reason = str(exc)
+    log.warning("Could not check %.0f-%.0f s for speech without words: %s", a, b, reason)
+    return []
+
+
+WEIGHTS_KEY = "score_weights"  # model v1: the owner's weights, never rewritten by an upgrade
+WEIGHTS_V2_KEY = "score_weights_v2"  # model v2: made once from the v1 weights by the 0.85 rule, then the owner's
+WEIGHTS_V3_KEY = "score_weights_v3"  # model v3: made once from the v2 weights by the 0.97 rule, then the owner's
+MODEL_KEY = "score_model"  # which model scores moments; "v1" until the owner switches
 
 
 def load_weights(s: Session) -> dict[str, float]:
     row = s.get(Setting, WEIGHTS_KEY)
     return clean_weights(row.value if row else None)
+
+
+def load_weights_v2(s: Session) -> dict[str, float]:
+    """The v2 weights. The first time, they are made from the saved v1 weights by the approved rule and
+    stored with a record of how; the v1 weights are left exactly as they are."""
+    row = s.get(Setting, WEIGHTS_V2_KEY)
+    if row is not None and isinstance(row.value, dict) and row.value.get("weights"):
+        return clean_weights_v2(row.value["weights"])
+    v1_row = s.get(Setting, WEIGHTS_KEY)
+    weights = v2_weights_from(v1_row.value if v1_row else None)
+    s.add(Setting(key=WEIGHTS_V2_KEY, value={
+        "weights": weights, "made_at": iso(utcnow()),
+        "made_from": dict(v1_row.value) if v1_row and isinstance(v1_row.value, dict) else "defaults",
+        "rule": "each v1 weight x 0.85, plus payoff 0.08, dialogue 0.04, activity 0.03 (approved 2026-12-08)",
+    }))
+    s.flush()
+    return weights
+
+
+def load_weights_v3(s: Session) -> dict[str, float]:
+    """The v3 weights. The first time, they are made from the v2 weights (themselves made from v1 if need be)
+    by the approved rule and stored with a record of how; the v1 and v2 weights are left exactly as they are."""
+    row = s.get(Setting, WEIGHTS_V3_KEY)
+    if row is not None and isinstance(row.value, dict) and row.value.get("weights"):
+        return clean_weights_v3(row.value["weights"])
+    v2 = load_weights_v2(s)
+    weights = v3_weights_from(v2)
+    s.add(Setting(key=WEIGHTS_V3_KEY, value={
+        "weights": weights, "made_at": iso(utcnow()), "made_from": dict(v2),
+        "rule": "each v2 weight x 0.97, plus pace 0.03 (approved 2026-12-09)",
+    }))
+    s.flush()
+    return weights
+
+
+def load_weights_for(s: Session, model: str) -> dict[str, float]:
+    return {"v2": load_weights_v2, "v3": load_weights_v3}.get(model, load_weights)(s)
+
+
+def weights_row_key(model: str) -> str:
+    return {"v2": WEIGHTS_V2_KEY, "v3": WEIGHTS_V3_KEY}.get(model, WEIGHTS_KEY)
+
+
+def backfill_pace(settings, s: Session) -> int:
+    """Measure pace for stored moments that do not have it, from each project's stored video signals (no AI,
+    nothing re-read from the video). Moments of a video analysed before fades and camera moves existed are
+    left without it."""
+    from . import moment_quality
+
+    done = 0
+    cache: dict[int, dict] = {}
+    for m in s.scalars(select(Moment)).all():
+        if (m.measured or {}).get("pace") is not None:
+            continue
+        if m.project_id not in cache:
+            f = settings.project_dir(m.project_id) / "video_signals.json"
+            cache[m.project_id] = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+        pace = moment_quality.pace_score(cache[m.project_id], m.start, m.end)
+        if pace is not None:
+            m.measured = {**(m.measured or {}), "pace": pace}
+            done += 1
+    s.flush()
+    return done
+
+
+def score_model(s: Session) -> str:
+    row = s.get(Setting, MODEL_KEY)
+    value = row.value if row is not None else None
+    return value if value in SCORE_MODELS else "v1"
+
+
+def active_weights(s: Session) -> tuple[str, dict[str, float]]:
+    model = score_model(s)
+    return model, load_weights_for(s, model)
 
 
 def _moments(ctx: StageContext) -> dict:
@@ -430,7 +550,8 @@ def _moments(ctx: StageContext) -> dict:
         options = dict(project.options or {})
         proxy = Path(project.proxy_path) if project.proxy_path else None
         duration = float((project.media or {}).get("duration") or 0)
-        weights = load_weights(s)
+        model, weights = active_weights(s)
+        s.commit()  # the v2 weights, if they were just made
         rows = s.scalars(
             select(TranscriptSegment)
             .where(TranscriptSegment.project_id == ctx.project_id)
@@ -447,7 +568,11 @@ def _moments(ctx: StageContext) -> dict:
     audio = Path(audio_path) if audio_path else None
 
     def measure(c) -> dict:
-        return moment_quality.measure(ctx.settings, audio, proxy, motion, motion_hop, c.start, c.end)
+        out = moment_quality.measure(ctx.settings, audio, proxy, motion, motion_hop, c.start, c.end)
+        pace = moment_quality.pace_score(video_signals, c.start, c.end)
+        if pace is not None:
+            out["pace"] = pace  # used only by score model v3
+        return out
 
     if not lines and not events:
         with ctx.session() as s:
@@ -461,9 +586,10 @@ def _moments(ctx: StageContext) -> dict:
     reasoner = make_reasoner(ctx.settings)
     ranked, notes = detect_moments(
         reasoner, ctx.settings,
-        lines=lines, events=events, duration=duration, proxy=proxy, options=options, weights=weights,
+        lines=lines, events=events, duration=duration, proxy=proxy, options=options, weights=weights, model=model,
         work_dir=ctx.settings.project_dir(ctx.project_id) / "sheets",
         report=ctx.report, check=ctx.check, motion=motion, motion_hop=motion_hop, measure=measure,
+        cuts=[float(x) for x in video_signals.get("cuts") or []],
     )
     shutil.rmtree(ctx.settings.project_dir(ctx.project_id) / "sheets", ignore_errors=True)
 
@@ -497,7 +623,24 @@ def _clip_dir(settings, project_id: int) -> Path:
     return settings.project_dir(project_id) / "clips"
 
 
-def clear_clips(s: Session, settings, project_id: int) -> None:
+STUDIO_RANK = 100  # Shorts made by Agent Studio are numbered from 101, clear of the moments' own ranks
+
+
+def studio_clips(s: Session, project_id: int) -> list[Clip]:
+    """The Shorts Agent Studio made from an instruction; they belong to no moment."""
+    return [c for c in s.scalars(select(Clip).where(Clip.project_id == project_id, Clip.rank > STUDIO_RANK)
+                                 .order_by(Clip.rank)).all() if c.moment_id is None]
+
+
+def clear_clips(s: Session, settings, project_id: int, keep_studio: bool = False) -> None:
+    kept = studio_clips(s, project_id) if keep_studio else []
+    if kept:
+        s.execute(delete(Clip).where(Clip.project_id == project_id, Clip.id.not_in([c.id for c in kept])))
+        files = {Path(f) for c in kept for f in (c.preview, c.vertical) if f}
+        for path in _clip_dir(settings, project_id).glob("*"):
+            if path.is_file() and path not in files:
+                path.unlink(missing_ok=True)
+        return
     s.execute(delete(Clip).where(Clip.project_id == project_id))
     shutil.rmtree(_clip_dir(settings, project_id), ignore_errors=True)
 
@@ -539,7 +682,8 @@ def _clips(ctx: StageContext) -> dict:
             .order_by(TranscriptSegment.start, TranscriptSegment.id)
         ).all()
         words = sorted(
-            (Word(float(w["s"]), float(w["e"]), str(w["w"])) for r in rows for w in (r.words or []) if w.get("w")),
+            (Word(float(w["s"]), float(w["e"]), str(w["w"]), line_end=k == len(line) - 1)
+             for r in rows for line in [[w for w in (r.words or []) if w.get("w")]] for k, w in enumerate(line)),
             key=lambda w: (w.s, w.e),
         )
     folder = ctx.settings.project_dir(ctx.project_id)
@@ -581,7 +725,15 @@ def _clips(ctx: StageContext) -> dict:
         planned += [(moment, p) for p in plans]
 
     with ctx.session() as s:
-        clear_clips(s, ctx.settings, ctx.project_id)
+        # 11.5: the owner's edits are kept for the same moment and part; the clip ids change, so the
+        # revisions are moved to the new clip. Edits on a moment no longer picked cannot be kept.
+        # Shorts made by Agent Studio come from an instruction, not a moment, so they stay as they are.
+        kept_edits = {(c.moment_id, c.part or 1): (c.id, dict(c.edits))
+                      for c in s.scalars(select(Clip).where(Clip.project_id == ctx.project_id)).all()
+                      if c.edits and c.moment_id is not None}
+        kept_timelines = {(c.moment_id, c.part or 1): c.timeline
+                          for c in s.scalars(select(Clip).where(Clip.project_id == ctx.project_id)).all() if c.timeline}
+        clear_clips(s, ctx.settings, ctx.project_id, keep_studio=True)
         s.commit()
 
     out_dir = _clip_dir(ctx.settings, ctx.project_id)
@@ -590,17 +742,34 @@ def _clips(ctx: StageContext) -> dict:
     for n, (moment, plan) in enumerate(planned):
         ctx.report(n / max(len(planned), 1), f"Cutting clip {n + 1} of {len(planned)}")
         preview = None
-        if proxy and proxy.is_file() and plan.duration >= 1.0:
+        segments, start, end, length = [list(seg) for seg in plan.segments], plan.start, plan.end, plan.duration
+        edits = None
+        timeline_state = kept_timelines.get((moment["id"], plan.part))
+        if (moment["id"], plan.part) in kept_edits:
+            old_id, edits = kept_edits.pop((moment["id"], plan.part))
+            layer, _bad = edits_mod.parse(edits)
+            edits = {**edits, "ai": {"start": start, "end": end, "segments": segments, "duration": length},
+                     "previous_clip": old_id}
+            doc = timeline_mod.state(timeline_state)["doc"] if edits.get("timeline") else None
+            if doc:  # an Agent Studio timeline keeps its exact pieces (they need not follow the AI's ranges)
+                segments = timeline_mod.segments(timeline_mod.Timeline(**doc))
+                start, end = min(a for a, _ in segments), max(b for _, b in segments)
+                length = edits_mod.length(segments)
+            elif layer is not None:
+                segments = edits_mod.segments_for(segments, layer.start, layer.end)
+                start, end, length = segments[0][0], segments[-1][1], edits_mod.length(segments)
+        if proxy and proxy.is_file() and length >= 1.0:
             dest = out_dir / f"clip_{moment['rank']:02d}_part{plan.part}.mp4"
-            render_ranges(ctx.settings, proxy, dest, plan.segments, has_audio=bool(media.get("has_audio", True)))
+            render_ranges(ctx.settings, proxy, dest, segments, has_audio=bool(media.get("has_audio", True)))
             preview = str(dest)
         made += plan.valid
         records.append(Clip(
             project_id=ctx.project_id, status="cut", moment_id=moment["id"], rank=moment["rank"],
-            part=plan.part, parts=plan.parts, start=plan.start, end=plan.end,
-            segments=[list(seg) for seg in plan.segments], duration=plan.duration,
+            part=plan.part, parts=plan.parts, start=start, end=end,
+            segments=segments, duration=length,
             category=moment["category"], score=moment["score"], valid=plan.valid, report=plan.report,
-            preview=preview, review="pending", overridden=False,
+            preview=preview, review="pending", overridden=False, edits=edits,
+            timeline=timeline_state if edits and edits.get("timeline") else None,
         ))
 
     summary = {
@@ -609,9 +778,15 @@ def _clips(ctx: StageContext) -> dict:
         "duplicates_dropped": duplicates,
         "multi_part_moments": len({r.moment_id for r in records if (r.parts or 1) > 1}),
         "target_seconds": st.target, "mode": st.mode, "split": st.split,
+        "edits_kept": sum(1 for r in records if r.edits), "edits_dropped": len(kept_edits),
     }
     with ctx.session() as s:
         s.add_all(records)
+        s.flush()
+        for r in records:  # the kept edits' history follows them to the new clip
+            if r.edits and r.edits.get("previous_clip"):
+                s.execute(update(ClipRevision).where(ClipRevision.clip_id == r.edits["previous_clip"])
+                          .values(clip_id=r.id))
         project = s.get(Project, ctx.project_id)
         project.analysis = {**(project.analysis or {}), "clips": summary}
         s.commit()
@@ -622,8 +797,39 @@ def _clips(ctx: StageContext) -> dict:
         message += f", {summary['not_valid']} could not be cut cleanly"
     if duplicates:
         message += f", {duplicates} dropped as repeats of a better clip"
+    if summary["edits_kept"]:
+        message += f"; your edits kept on {summary['edits_kept']}"
+    if kept_edits:
+        message += (f"; your edits on {len(kept_edits)} clip(s) could not be kept: their moment is no longer "
+                    "picked (their revisions are still saved)")
     ctx.report(1.0, message)
     return summary
+
+
+def _edit_cut(ctx: StageContext) -> dict:
+    """Cut the preview again for the clips the owner edited (their segments are already set). No AI."""
+    ids = {int(i) for i in (ctx.params.get("clip_ids") or [])}
+    with ctx.session() as s:
+        project = s.get(Project, ctx.project_id)
+        proxy = Path(project.proxy_path) if project.proxy_path else None
+        has_audio = bool((project.media or {}).get("has_audio", True))
+        rows = [(c.id, c.rank or 0, c.part or 1, [list(x) for x in c.segments or []])
+                for c in s.scalars(select(Clip).where(Clip.project_id == ctx.project_id)).all() if c.id in ids]
+    if not proxy or not proxy.is_file():
+        raise MediaError("The preview copy is missing; prepare the video again")
+    out_dir = _clip_dir(ctx.settings, ctx.project_id)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for n, (cid, rank, part, segments) in enumerate(rows):
+        ctx.report(n / max(len(rows), 1), f"Cutting edited clip {n + 1} of {len(rows)}")
+        dest = out_dir / f"clip_{rank:02d}_part{part}.mp4"
+        render_ranges(ctx.settings, proxy, dest, segments, has_audio=has_audio)
+        with ctx.session() as s:
+            clip = s.get(Clip, cid)
+            if clip is not None:
+                clip.preview, clip.vertical, clip.final, clip.status = str(dest), None, None, "cut"
+                s.commit()
+    ctx.report(1.0, f"{len(rows)} edited clip(s) cut")
+    return {"clips": len(rows)}
 
 
 def track_info(t: Track) -> TrackInfo:
@@ -716,13 +922,14 @@ def plan_project_music(
             spoken = clip_windows(words, segs)
             speech_db = level_in_windows(audio, spoken) if audio and spoken else None
             overall = level_in_windows(audio, segs) if audio else None
+            gap = edits_mod.gap_for(c.edits, options.music_gap_db)  # 11.5: the owner's per-clip level
             mix = plan_mix(track, float(c.duration or 0), anchor, speech_db,
-                           overall if overall is not None else -30.0, options.music_gap_db, continue_from=prev_end)
+                           overall if overall is not None else -30.0, gap, continue_from=prev_end)
             prev_end = mix["ends_at"]
             out[c.id] = {
                 "used": True, "mode": "manual" if manual else "auto", "track_id": track.id, "title": track.title,
                 "mood": matched, "reason": reason, "speech_db": None if speech_db is None else round(speech_db, 1),
-                "gap_db": options.music_gap_db, **mix,
+                "gap_db": gap, "gap_own": gap != options.music_gap_db, **mix,
                 "licence_name": track.licence_name, "source": track.source,
                 "credit": track.attribution if requires_attribution(track.licence_name) else None,
             }
@@ -828,6 +1035,7 @@ def _framing(ctx: StageContext) -> dict:
         project = s.get(Project, ctx.project_id)
         options = ProjectOptions(**normalise_options(project.options))
         moments = {m.id: m.peak for m in s.scalars(select(Moment).where(Moment.project_id == ctx.project_id)).all()}
+        words = _words(s, ctx.project_id)
         clips = [
             (c.id, [tuple(seg) for seg in (c.segments or [])], c.moment_id, (c.framing or {}).get("requested"))
             for c in s.scalars(
@@ -845,9 +1053,10 @@ def _framing(ctx: StageContext) -> dict:
     for n, (clip_id, segments, _m, _r) in enumerate(clips):
         ctx.report(0.9 * n / max(len(clips), 1), f"Finding faces in clip {n + 1} of {len(clips)}")
         faces_path = _faces_file(ctx.settings, ctx.project_id, video, segments)
-        if faces_path.is_file():
-            samples = samples_from_json(json.loads(faces_path.read_text(encoding="utf-8")))
-        elif detector is not None:
+        stored = json.loads(faces_path.read_text(encoding="utf-8")) if faces_path.is_file() else None
+        if stored is not None and (detector is None or scan_has_mouth(stored)):
+            samples = samples_from_json(stored)
+        elif detector is not None:  # not scanned yet, or scanned before mouth movement was measured: once more
             samples = scan_faces(ctx.settings, detector, video, (W, H), segments, ctx.check)
             faces_path.write_text(json.dumps(samples_to_json(samples)), encoding="utf-8")
         else:
@@ -873,13 +1082,15 @@ def _framing(ctx: StageContext) -> dict:
         plan, subject, reason = plan_clip(samples, W, H, requested or options.layout, anchor,
                                           _clip_cuts(cuts, segments), zoom=options.zoom,
                                           facecam=facecam.facecam if facecam else None,
-                                          video_checked=detector is not None, bars=bars)
+                                          video_checked=detector is not None, bars=bars,
+                                          speech=[(w.s, w.e) for w in clip_words(words, [list(x) for x in segments])])
         if detector is None:
             subject.note = "The face model is not installed (tools\\models), so the centre of the picture is kept."
         record = {
             "requested": requested, "layout": plan.layout, "layout_label": LAYOUT_LABELS[plan.layout],
             "reason": reason, "subject": subject.to_dict(), "plan": plan.to_dict(), "faces_file": faces_path.name,
             "samples": len(samples), "detector": detector is not None,
+            "tracks": [{k: v for k, v in t.items() if k not in ("path", "mouth")} for t in scene_mod.track_faces(samples)],
         }
         with ctx.session() as s:
             clip = s.get(Clip, clip_id)
@@ -918,34 +1129,24 @@ def _clip_plan(settings, project_id: int, framing: dict | None, W: int, H: int) 
 
 def _render_clip(ctx: StageContext, c: dict, words: list, tracks: dict, options: ProjectOptions,
                  src: tuple[Path, int, int, float, dict], dest: Path, final: bool,
-                 on_progress=None, credit: str | None = None) -> dict:
+                 on_progress=None, credit: str | None = None, unworded: list | None = None) -> dict:
     """Frame, caption and mix one clip into `dest`. Returns what was decided and measured.
 
-    `credit` is the creator to show on screen (someone else's video), or None.
+    `credit` is the creator to show on screen (someone else's video), or None. `unworded` are the
+    stretches where speech was heard but no words were written (from the transcript stage).
     """
     video, W, H, src_fps, media = src
     segments, length = c["segments"], c["duration"]
     out_dir = dest.parent
     stem = dest.stem.removesuffix("_vertical")  # clip_01_part1.ass beside clip_01_part1_vertical.mp4
-    plan, samples = _clip_plan(ctx.settings, ctx.project_id, c["framing"], W, H)
-    style_in = options.caption_style
-    style = style_in.resolve()
-    label_text = part_label_text(c["part"], c["parts"]) if options.part_labels else ""
-    tag_text = credit_tag_text(credit) if options.credit_tag else ""
-    placement = place_text(plan, samples, style.position, style.size, style.outline,
-                           (label_text, *label_size(label_text)) if label_text else None,
-                           (tag_text, *tag_size(tag_text)) if tag_text else None)
-    lo, hi = min(a for a, _ in segments), max(b for _, b in segments)  # a teaser may come first
-    nearby = [w for w in words if float(w["e"]) > lo and float(w["s"]) < hi]
-    result = build_captions(nearby, [list(seg) for seg in segments], length, style_in,
-                            position=placement["caption_position"], label=placement["label"],
-                            tag=placement["tag"])
-    story = story_mod.normalise(c.get("story"))
-    ass_text = result.ass
-    if story["lines"] or story["cards"] or story["stickers"]:
-        cap = placement.get("caption_position")
-        ass_text = story_mod.add_to_ass(ass_text or to_ass([], style), story, length,
-                                        caption_y=(float(cap) / 100 if cap is not None else None))
+    with ctx.session() as s:
+        brand = brand_mod.profile_for(s, options)
+    o = _overlays(ctx.settings, ctx.project_id, c, words, options, W, H, credit, brand)
+    plan, placement, result, story, ass_text = o["plan"], o["placement"], o["result"], o["story"], o["ass"]
+    style_in, nearby, title_layout = o["style_in"], o["nearby"], o["title"]
+    missing = unworded_check(unworded or [], [list(seg) for seg in segments]) if style_in.enabled else None
+    if missing is not None:
+        result.checks.append(missing)
     ass_path = None
     if ass_text:
         ass_path = out_dir / f"{stem}.ass"
@@ -971,9 +1172,13 @@ def _render_clip(ctx: StageContext, c: dict, words: list, tracks: dict, options:
             limit = PEAK_CEILING
             loudness = {"before_lufs": (before or {}).get("lufs"), "before_true_peak": (before or {}).get("true_peak"),
                         "gain_db": None if gain is None else round(gain, 2), "target_lufs": TARGET_LUFS}
-        render_framed(ctx.settings, video, dest, segments, drawer(plan, width, scale), size, ass_path,
+        draw = brand_mod.with_watermark(title_mod.with_logo(drawer(plan, width, scale), title_layout, o["logo"], width),
+                                        o["watermark"], o["mark"], width)
+        draw = emoji_mod.with_emoji(draw, o["emoji"]["picks"], o["emoji"]["images"], o["emoji"]["y"], width)
+        render_framed(ctx.settings, video, dest, segments, draw, size, ass_path,
                       width=width, fps=fps, has_audio=has_audio, music=spec, audio_channels=channels, final=final,
-                      gain_db=gain, peak_limit=limit, check=ctx.check, on_progress=on_progress, voice=voice)
+                      gain_db=gain, peak_limit=limit, check=ctx.check, on_progress=on_progress, voice=voice,
+                      transition=edits_mod.transition_for(c.get("edits"), len(segments)))
         if loudness is not None:
             # AAC can push a dense, loud mix up to 2 dB over the limiter's ceiling. If the encoded file
             # peaks too high, encode its sound again with the ceiling lowered by the overshoot.
@@ -1001,7 +1206,148 @@ def _render_clip(ctx: StageContext, c: dict, words: list, tracks: dict, options:
             # the streamer's speech, less where the owner narrates over it (the clip's sound is lowered there)
             "speech": [(a, b) for a, b in speech if not any(a < ne + 0.2 and b > ns - 0.2 for ns, ne in narration)],
             "has_audio": has_audio, "music_used": spec is not None, "voice_used": voice is not None,
-            "story": story_mod.contribution(story, length), "narration": narration}
+            "story": story_mod.contribution(story, length), "narration": narration,
+            "title": title_layout.summary() if title_layout else None, "watermark": o["watermark"], "texts": o["texts"],
+            "edited_words": o["edited_words"],
+            "emoji": {"shown": o["emoji"]["picks"], "missing": o["emoji"]["missing"]} if style_in.emoji else None}
+
+
+def _overlays(settings, project_id: int, c: dict, words: list, options: ProjectOptions, W: int, H: int,
+              credit: str | None, brand: tuple | None = None) -> dict:
+    """Everything drawn over a clip's picture: captions, PART label, credit, Story-mode items and the
+    opening title, laid out together so none covers another. Shared by the render and the title preview."""
+    segments, length = c["segments"], c["duration"]
+    layer, _unreadable = edits_mod.parse(c.get("edits"))
+    words, edited_words = edits_mod.apply_words(words, layer.words if layer else None)  # the owner's word fixes
+    plan, samples = _clip_plan(settings, project_id, c["framing"], W, H)
+    plan = edits_mod.apply_camera(plan, c.get("edits"), [list(x) for x in segments])  # the owner's camera
+    style_in = edits_mod.style_for(c.get("edits"), options.caption_style)  # 11.5: a clip's own style
+    style = style_in.resolve()
+    label_text = part_label_text(c["part"], c["parts"]) if options.part_labels else ""
+    tag_text = credit_tag_text(credit) if options.credit_tag else ""
+    placement = place_text(plan, samples, style.position, style.size, style.outline,
+                           (label_text, *label_size(label_text)) if label_text else None,
+                           (tag_text, *tag_size(tag_text)) if tag_text else None)
+    lo, hi = min(a for a, _ in segments), max(b for _, b in segments)  # a teaser may come first
+    nearby = [w for w in words if float(w["e"]) > lo and float(w["s"]) < hi]
+    result = build_captions(nearby, [list(seg) for seg in segments], length, style_in,
+                            position=placement["caption_position"], label=placement["label"],
+                            tag=placement["tag"], key_words=c.get("key_words"), translation=c.get("translation"))
+    # emoji beside the captions, only when the style asks for them; chosen by code from a fixed word list
+    emoji = {"picks": [], "images": {}, "missing": [], "y": 0.0}
+    if style_in.enabled and style_in.emoji:
+        picks = emoji_mod.pick(result.lines, length)
+        images, missing = emoji_mod.load(settings.emoji_dir, picks)
+        emoji = {"picks": [x for x in picks if x["code"] in images], "images": images, "missing": missing,
+                 "y": emoji_mod.anchor_y(placement["caption_position"], style.size, style.outline)}
+    emoji_block = ([title_mod.Obstacle(Box(OUT_W / 2 - emoji_mod.SIZE / 2, emoji["y"] - emoji_mod.SIZE / 2,
+                                           emoji_mod.SIZE, emoji_mod.SIZE), "emoji")] if emoji["picks"] else [])
+    story = story_mod.normalise(c.get("story"))
+    ass_text = result.ass
+    if story["lines"] or story["cards"] or story["stickers"]:
+        cap = placement.get("caption_position")
+        ass_text = story_mod.add_to_ass(ass_text or to_ass([], style), story, length,
+                                        caption_y=(float(cap) / 100 if cap is not None else None))
+    spec = title_mod.spec_of(c.get("title"))
+    layout, logo = None, None
+    if spec.active():
+        if spec.logo:
+            logo = title_mod.load_logo(title_mod.logo_dir(settings, project_id) / Path(spec.logo).name)
+        blockers = title_mod.obstacles(placement, style.size, style.outline, result.lines if style_in.enabled else [],
+                                       story, min(spec.seconds, length))
+        blockers += [b for b in emoji_block if any(x["start"] < spec.seconds for x in emoji["picks"])]
+        layout = title_mod.place(spec, length, blockers, faces_in_output(plan, samples, spec.seconds),
+                                 title_mod.logo_aspect(logo))
+        ass_text = title_mod.add_to_ass(ass_text or to_ass([], style), layout)
+    texts = []  # Agent Studio's animated texts (A6), clear of everything above for the seconds each one shows
+    if layer is not None and layer.texts:
+        around = [(0.0, layout.seconds, title_mod.Obstacle(layout.box, "opening title"))] if layout is not None else []
+        around += [(x["start"], x["end"], b) for x in emoji["picks"] for b in emoji_block]
+        faces = [(smp.t, boxes) for smp, boxes in zip(samples, faces_in_output(plan, samples))]
+        texts = text_mod.layouts([x.model_dump() for x in layer.texts], length, placement, style.size, style.outline,
+                                 result.lines if style_in.enabled else [], story, faces, around)
+        ass_text = text_mod.add_to_ass(ass_text or to_ass([], style), texts)
+    watermark, mark = None, None
+    row, profile = brand or (None, None)
+    if profile is not None and profile.watermark.enabled:  # the brand logo, clear of everything above
+        blockers = title_mod.obstacles(placement, style.size, style.outline,
+                                       result.lines if style_in.enabled else [], story, length)
+        blockers += emoji_block
+        if layout is not None:
+            blockers.append(title_mod.Obstacle(layout.box, "opening title"))
+        blockers += [title_mod.Obstacle(ly.box, "a text") for _at, _kind, ly in texts]
+        watermark, mark = brand_mod.watermark_for(settings, row, profile, blockers,
+                                                  faces_in_output(plan, samples, None))
+    return {"plan": plan, "placement": placement, "result": result, "story": story, "ass": ass_text,
+            "edited_words": edited_words,
+            "style_in": style_in, "nearby": nearby, "title": layout, "logo": logo, "watermark": watermark,
+            "texts": text_mod.summary(texts),
+            "mark": mark, "emoji": emoji}
+
+
+def title_still(settings, s: Session, project_id: int, clip_id: int, spec: dict, at: float, dest: Path,
+                width: int = 540) -> dict:
+    """One frame of the Short at clip time `at`, with captions and the given (unsaved) title, as a PNG.
+
+    Built by the same compositor and caption renderer as the Short itself, so it shows what the
+    render will show. No AI.
+    """
+    import cv2
+
+    project, clip = s.get(Project, project_id), s.get(Clip, clip_id)
+    if project is None or clip is None or clip.project_id != project_id:
+        raise MediaError("Clip not found")
+    options = ProjectOptions(**normalise_options(project.options))
+    [c] = [r for r in _clip_rows(s, project_id) if r["id"] == clip_id]
+    c["title"] = spec
+    media = dict(project.media or {})
+    source = Path(project.source_path) if project.source_path else None
+    proxy = Path(project.proxy_path) if project.proxy_path else None
+    if source and source.is_file() and media.get("width") and media.get("height"):
+        video, W, H = source, int(media["width"]), int(media["height"])
+    elif proxy and proxy.is_file():
+        info = probe_media(settings, proxy)
+        video, W, H = proxy, int(info["width"]), int(info["height"])
+    else:
+        raise MediaError("Neither the original video nor its preview copy is available")
+    segments = c["segments"]
+    if not segments:
+        raise MediaError("This clip has no cut yet")
+    at = min(max(0.0, at), max(0.0, c["duration"] - 0.05))
+    o = _overlays(settings, project_id, c, _words(s, project_id), options, W, H, _credit(project),
+                  brand_mod.profile_for(s, options))
+    acc, src_t = 0.0, float(segments[0][0])
+    for a, b in segments:  # clip time back to the video's clock
+        if at <= acc + (b - a):
+            src_t = a + (at - acc)
+            break
+        acc += b - a
+    size, scale = decode_size(W, H, width)
+    frame = next(iter(read_frames(settings, video, src_t, src_t + 0.2, 10.0, size)), None)
+    if frame is None:
+        raise MediaError("Could not read a frame from the video")
+    draw = brand_mod.with_watermark(title_mod.with_logo(drawer(o["plan"], width, scale), o["title"], o["logo"], width),
+                                    o["watermark"], o["mark"], width)
+    draw = emoji_mod.with_emoji(draw, o["emoji"]["picks"], o["emoji"]["images"], o["emoji"]["y"], width)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    plain = dest.with_name(dest.stem + "_plain.png")
+    ok, buf = cv2.imencode(".png", draw(frame, at))
+    if not ok:
+        raise MediaError("Could not draw the frame")
+    plain.write_bytes(buf.tobytes())
+    ass = dest.with_suffix(".ass")
+    cmd = [settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-framerate", "25",
+           "-i", str(plain)]
+    if o["ass"]:
+        ass.write_text(o["ass"], encoding="utf-8")
+        look = (f"setpts=PTS+{at:.3f}/TB,ass={_filter_path(ass)}:fontsdir={_filter_path(settings.fonts_dir)}")
+        cmd += ["-vf", look]
+    try:
+        run(cmd + ["-frames:v", "1", str(dest)], timeout=60)
+    finally:
+        plain.unlink(missing_ok=True)
+        ass.unlink(missing_ok=True)
+    return {"title": o["title"].summary() if o["title"] else None, "at": round(at, 2)}
 
 
 def _credit(project: Project) -> str | None:
@@ -1011,12 +1357,21 @@ def _credit(project: Project) -> str | None:
     return project.creator or (project.source_meta or {}).get("creator")
 
 
+KEPT_CAPTION_KEYS = ("chosen_key_words", "translation")  # set by the owner or a consented job, not by captioning
+
+
 def _clip_rows(s: Session, project_id: int) -> list[dict]:
     return [
         {"id": c.id, "rank": c.rank or 0, "part": c.part or 1, "parts": c.parts or 1, "review": c.review,
          "segments": [tuple(seg) for seg in (c.segments or [])], "duration": float(c.duration or 0),
          "music": dict(c.music) if c.music else None, "framing": dict(c.framing) if c.framing else None,
-         "story": dict(c.story) if c.story else None}
+         "story": dict(c.story) if c.story else None,
+         "title": dict(c.title_overlay) if c.title_overlay else None,
+         # 11.3: the owner's key words and a stored translation (kept when the captions are made again)
+         "key_words": list((c.captions or {}).get("chosen_key_words") or []),
+         "translation": (c.captions or {}).get("translation"),
+         # 11.5: the owner's edit layer (word fixes are applied when the captions are built)
+         "edits": dict(c.edits) if c.edits else None}
         for c in s.scalars(select(Clip).where(Clip.project_id == project_id).order_by(Clip.rank, Clip.part, Clip.id)).all()
     ]
 
@@ -1040,6 +1395,7 @@ def _captions(ctx: StageContext) -> dict:
         options = ProjectOptions(**normalise_options(project.options))
         clips = _clip_rows(s, ctx.project_id)
         words = _words(s, ctx.project_id)
+        missed = ((project.analysis or {}).get("transcript") or {}).get("unworded") or []
         tracks = {t.id: t for t in load_track_infos(s)}
         credit = _credit(project)
     src = _render_source(ctx)
@@ -1052,17 +1408,20 @@ def _captions(ctx: StageContext) -> dict:
         if not c["segments"] or c["duration"] < 1.0:
             continue
         dest = out_dir / f"clip_{c['rank']:02d}_part{c['part']}_vertical.mp4"
-        done = _render_clip(ctx, c, words, tracks, options, src, dest, final=False, credit=credit)
+        done = _render_clip(ctx, c, words, tracks, options, src, dest, final=False, credit=credit,
+                            unworded=missed)
         result, placement = done["result"], done["placement"]
         with ctx.session() as s:
             clip = s.get(Clip, c["id"])
             if clip is not None:
                 clip.vertical = str(dest)
                 clip.music = done["music"]
-                clip.captions = {**result.report(), "lines": result.lines, "style": done["style"].model_dump(),
+                kept = {k: v for k, v in (clip.captions or {}).items() if k in KEPT_CAPTION_KEYS}
+                clip.captions = {**kept, **result.report(), "lines": result.lines, "style": done["style"].model_dump(),
                                  "position": placement["caption_position"], "moved": placement["caption_note"],
                                  "face_share": placement["caption_face_share"], "label": placement["label"],
-                                 "tag": placement["tag"]}
+                                 "tag": placement["tag"], "title": done.get("title"), "texts": done.get("texts") or [],
+                                 "edited_words": done.get("edited_words") or [], "emoji": done.get("emoji")}
                 s.commit()
 
     with ctx.session() as s:  # the summary covers every clip, not just the ones rendered this time
@@ -1119,13 +1478,14 @@ def _write_text(ctx: StageContext) -> dict:
             rights_status=project.rights_status, language=((project.analysis or {}).get("transcript") or {}).get("language"),
             required_hashtags=list((project.options or {}).get("required_hashtags") or []),
             channel_url=meta.get("creator_url"),
+            tone=(brand_mod.profile_for(s, ProjectOptions(**normalise_options(project.options)))[1]
+                  or brand_mod.Profile(name="-")).title_tone or None,
         )
         clips = [
             md.ClipText(
                 id=c.id, category=c.category, reason=(moments.get(c.moment_id).reason if moments.get(c.moment_id) else None),
                 said=" ".join(ln["text"] for ln in (c.captions or {}).get("lines") or []) or " ".join(
-                    w["w"] for w in _words(s, ctx.project_id) if c.start is not None
-                    and c.start <= float(w["s"]) <= (c.end or 0)),
+                    w.text for w in clip_words(_words(s, ctx.project_id), [list(x) for x in c.segments or []])),
                 duration=float(c.duration or 0), part=c.part or 1, parts=c.parts or 1,
             )
             for c in rows
@@ -1144,6 +1504,9 @@ def _write_text(ctx: StageContext) -> dict:
         for cid, w in written.items():
             clip = s.get(Clip, cid)
             if clip is not None:
+                chosen = (clip.suggestions or {}).get("chosen_title")
+                if chosen:  # the owner picked this title from "Suggest hooks"
+                    w.title = md.clean_title(chosen, clip.part or 1, clip.parts or 1)
                 clip.meta = {"title": w.title, "description": w.description, "hashtags": w.hashtags,
                              "pinned_comment": w.pinned_comment, "by": w.by, "notes": w.notes,
                              "written_at": iso(utcnow()), "edited": False}
@@ -1151,7 +1514,286 @@ def _write_text(ctx: StageContext) -> dict:
     ctx.publish_project()
     plain = sum(1 for w in written.values() if w.by == "plain")
     ctx.report(1.0, f"Text written for {len(written)} clip(s)" + (f", {plain} without the AI" if plain else ""))
-    return {"written": len(written), "plain": plain}
+    return {"written": len(written), "plain": plain, "usage": getattr(reasoner, "last_usage", None)}
+
+
+def smart_inputs(s: Session, settings, project: Project) -> tuple[list[Word], Context, DurationSettings]:
+    """The transcript words, the Smart Duration context and the project's length settings, as the cut uses them."""
+    rows = s.scalars(select(TranscriptSegment).where(TranscriptSegment.project_id == project.id)
+                     .order_by(TranscriptSegment.start, TranscriptSegment.id)).all()
+    words = sorted(
+        (Word(float(w["s"]), float(w["e"]), str(w["w"]), line_end=k == len(line) - 1)
+         for r in rows for line in [[w for w in (r.words or []) if w.get("w")]] for k, w in enumerate(line)),
+        key=lambda w: (w.s, w.e),
+    )
+    folder = settings.project_dir(project.id)
+
+    def load(name: str) -> dict:
+        path = folder / name
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    audio, video = load("audio_signals.json"), load("video_signals.json")
+    context = Context(
+        words=words,
+        silences=[(float(a), float(b)) for a, b in audio.get("silences") or []],
+        cuts=[float(t) for t in video.get("cuts") or []],
+        events=[float(e["t"]) for e in audio.get("events") or []],
+        duration=float((project.media or {}).get("duration") or audio.get("duration") or 0),
+    )
+    st = ProjectOptions(**normalise_options(project.options)).duration_settings()
+    return words, context, st
+
+
+def _names_known(project: Project) -> str:
+    """Text besides the clip's own words that a title may take names from (see hooks.clickbait_problems)."""
+    meta = project.source_meta or {}
+    return " ".join(str(x) for x in (project.title, meta.get("title"), meta.get("creator"), meta.get("uploader"),
+                                     project.creator) if x)
+
+
+def _suggest_hooks(ctx: StageContext) -> dict:
+    """"Suggest hooks" for the named clips: one AI request for all of them. Only stores suggestions;
+    the owner chooses what to use. Edges are placed by Smart Duration, never taken from the AI as they are."""
+    wanted = [int(i) for i in (ctx.params.get("clip_ids") or [])]
+    with ctx.session() as s:
+        project = s.get(Project, ctx.project_id)
+        rows = [c for c in s.scalars(select(Clip).where(Clip.project_id == ctx.project_id, Clip.id.in_(wanted)))]
+        moments = {m.id: m for m in s.scalars(select(Moment).where(Moment.project_id == ctx.project_id))}
+        words, context, st = smart_inputs(s, ctx.settings, project)
+        language = ((project.analysis or {}).get("transcript") or {}).get("language")
+        clips, peaks = [], {}
+        for c in rows:
+            if c.start is None or c.end is None:
+                continue
+            m = moments.get(c.moment_id)
+            said = " ".join(ln["text"] for ln in (c.captions or {}).get("lines") or []) or " ".join(
+                w.t for a, b in (c.segments or [[c.start, c.end]]) for w in words if a <= w.s <= b)
+            clips.append(hooks_mod.HookClip(
+                id=c.id, category=c.category, reason=m.reason if m else None, said=said,
+                duration=float(c.duration or (c.end - c.start)), words=hooks_mod.number_words(words, c.start, c.end),
+                clip_start=c.start, clip_end=c.end, known=_names_known(project)))
+            if m is not None:
+                peaks[c.id] = m.peak
+    if not clips:
+        ctx.report(1.0, "No clips to suggest for")
+        return {"suggested": 0}
+    ctx.report(0.1, f"Asking the AI for hooks for {len(clips)} clip(s)")
+    reasoner = make_reasoner(ctx.settings)  # an AIError fails the job: there is nothing to suggest without an AI
+    out = hooks_mod.suggest(reasoner, clips, language, context=context, st=st, peaks=peaks, check=ctx.check)
+    with ctx.session() as s:
+        for cid, sug in out.items():
+            clip = s.get(Clip, cid)
+            if clip is not None:
+                clip.suggestions = {**sug, "made_at": iso(utcnow())}
+        s.commit()
+    ctx.publish_project()
+    ctx.report(1.0, f"Suggestions for {len(out)} clip(s)")
+    return {"suggested": len(out)}
+
+
+def _director(ctx: StageContext) -> dict:
+    """Agent Studio's Director: one AI request for one clip, or for a new Short (no clip yet). Stores a proposal."""
+    with ctx.session() as s:
+        project = s.get(Project, ctx.project_id)
+        new = ctx.params.get("clip_id") is None
+        clip = None if new else s.get(Clip, int(ctx.params["clip_id"]))
+        if not new and (clip is None or clip.project_id != ctx.project_id):
+            raise MediaError("The clip is gone; choose another one")
+        if (refusal := publish_refusal(publish_status(project))) is not None:  # checked again, as for uploads
+            raise MediaError(refusal)
+        rows = s.scalars(select(TranscriptSegment).where(TranscriptSegment.project_id == project.id)
+                         .order_by(TranscriptSegment.start, TranscriptSegment.id)).all()
+        events = ctx.settings.project_dir(project.id) / "audio_signals.json"
+        signals = json.loads(events.read_text(encoding="utf-8")) if events.is_file() else {}
+        material = director_mod.Material(
+            title=project.title or "", total=float((project.media or {}).get("duration") or 0) or None,
+            words=_words(s, project.id), lines=[(float(r.start), float(r.end), r.text or "") for r in rows],
+            moments=[{"start": m.start, "end": m.end, "category": m.category, "reason": m.reason, "visual": m.visual}
+                     for m in s.scalars(select(Moment).where(Moment.project_id == project.id).order_by(Moment.rank))],
+            events=[float(e["t"]) for e in signals.get("events") or []])
+        tl = timeline_mod.Timeline() if new else timeline_mod.current(clip.timeline, clip.segments, clip.edits)
+        style = ProjectOptions(**normalise_options(project.options)).caption_style.model_dump()
+    ctx.report(0.1, "The Director is planning the edit")
+    plan = director_mod.plan(make_reasoner(ctx.settings), str(ctx.params.get("instruction") or ""),
+                             ctx.params.get("preset"), material, tl, style, check=ctx.check)
+    n = len(plan["pieces"])
+    ctx.report(1.0, f"Plan ready: {n} piece(s), {plan['duration']:.1f} s" if plan["ok"]
+               else "The plan cannot be applied; see why")
+    return plan
+
+
+class StudioStopped(MediaError):
+    """An Agent Studio run that cannot go on; trying the same step again would end the same way."""
+    no_retry = True
+
+
+def _studio_check(ctx: StageContext) -> dict:
+    """The Analysis agent of a run: what is already known about the video is used again, never measured twice."""
+    with ctx.session() as s:
+        project = s.get(Project, ctx.project_id)
+        if (refusal := publish_refusal(publish_status(project))) is not None:
+            raise StudioStopped(refusal)
+        count = {t: len(s.scalars(select(t.id).where(t.project_id == project.id)).all()) for t in (TranscriptSegment, Moment)}
+        proxy = project.proxy_path
+    if not any(count.values()):
+        raise StudioStopped("The Director needs the video's transcript or its moments. Analyse the video first.")
+    if not proxy or not Path(proxy).is_file():
+        raise StudioStopped("The preview copy is missing; prepare the video again")
+    ctx.report(1.0, f"Already analysed: {count[TranscriptSegment]} spoken line(s), {count[Moment]} moment(s)")
+    return {"lines": count[TranscriptSegment], "moments": count[Moment]}
+
+
+def _studio_new_clip(ctx: StageContext) -> dict:
+    """Make a new Short from the plan. No existing clip is changed. No AI."""
+    plan = ctx.results["director"]
+    if not plan["ok"]:
+        raise StudioStopped("The plan cannot be used: " + "; ".join(r["reason"] for r in plan["refused"]))
+    if plan["problems"]:  # only the owner may cut through a word
+        raise StudioStopped("The plan cuts through a word, so no Short was made. " + " ".join(plan["problems"]))
+    with ctx.session() as s:
+        made = next((c for c in studio_clips(s, ctx.project_id)
+                     if ((c.report or {}).get("studio") or {}).get("job_id") == ctx.job_id), None)
+        if made is None:  # else: the app stopped right after making it
+            doc = plan["timeline"]
+            segs = timeline_mod.segments(timeline_mod.Timeline(**doc))
+            start, end, length = min(a for a, _ in segs), max(b for _, b in segs), edits_mod.length(segs)
+            layer, segs = timeline_mod.to_layer(doc, None, {"start": start, "end": end, "segments": segs, "duration": length})
+            valid, report = director_mod.short_report(segs, _words(s, ctx.project_id), plan.get("target_seconds") or 0,
+                                                      {"job_id": ctx.job_id, "instruction": plan["instruction"]})
+            rank = max([STUDIO_RANK, *(c.rank for c in studio_clips(s, ctx.project_id))]) + 1
+            made = Clip(project_id=ctx.project_id, status="cut", rank=rank, part=1, parts=1, start=start, end=end,
+                        segments=segs, duration=length, valid=valid, report=report, review="pending", overridden=False,
+                        edits=layer)
+            s.add(made)
+            s.flush()
+            rev = ClipRevision(clip_id=made.id, kind="timeline", segments=segs, note="director: a new Short",
+                               edits={**layer, "doc": doc, "ops": plan["ops"], "by": "director"})
+            s.add(rev)
+            s.flush()
+            made.timeline = timeline_mod.pushed(None, doc, rev.id)
+        job = s.get(Job, ctx.job_id)
+        job.params = {**(job.params or {}), "clip_id": made.id}
+        s.commit()
+        clip_id, pieces, length = made.id, len(plan["pieces"]), made.duration
+    ctx.publish_project()
+    ctx.report(1.0, f"New Short: {pieces} piece(s), {length:.1f} s")
+    return {"clip_id": clip_id}
+
+
+def _in_run(fn):
+    """A stage as one step of an Agent Studio run: it works on the run's own Short, and what it used is measured."""
+    def step(ctx: StageContext) -> dict:
+        if "studio_clip" in ctx.results:
+            ctx.params = {**ctx.params, "clip_ids": [ctx.results["studio_clip"]["clip_id"]]}
+        with Measured() as m:
+            result = fn(ctx)
+        return {**(result or {}), "measured": m.result()}
+
+    return step
+
+
+def _studio_finished(s: Session, job: Job) -> None:
+    """However a run ends, the project itself is as usable as before."""
+    project = s.get(Project, job.project_id) if job.project_id else None
+    if project is not None:
+        project.status = "ready"
+        project.status_detail = None if job.status != "failed" else f"The Agent Studio run stopped: {job.error}"
+
+
+TRANSLATE_SCHEMA = {
+    "type": "object",
+    "properties": {"clips": {"type": "array", "items": {"type": "object", "properties": {
+        "id": {"type": "integer"}, "lines": {"type": "array", "items": {"type": "string"}}},
+        "required": ["id", "lines"]}}},
+    "required": ["clips"],
+}
+
+
+def translate_task(language: str, clips: list[tuple[int, list[str]]]) -> str:
+    blocks = "\n\n".join(f"Clip {cid}:\n" + "\n".join(f"{n + 1}. {t}" for n, t in enumerate(lines))
+                         for cid, lines in clips)
+    return f"""Translate the caption lines of these YouTube Shorts into {language}.
+Translate each numbered line on its own, so it can be shown at the same time as the original line. Keep the
+meaning and the speaker's register (slang stays slang). Do not add, explain, censor or drop anything; no emoji,
+no links. Give exactly as many lines as each clip has, in the same order.
+
+{blocks}
+
+Return JSON: one entry per clip with its id and its translated lines."""
+
+
+def _translate(ctx: StageContext) -> dict:
+    """Translate the named clips' caption lines, one AI request for all of them. Asked only by the owner,
+    with consent. The original captions are kept; a clip whose answer does not fit keeps only them."""
+    language = str(ctx.params["language"])
+    wanted = {int(i) for i in ctx.params.get("clip_ids") or []}
+    with ctx.session() as s:
+        rows = [c for c in s.scalars(select(Clip).where(Clip.project_id == ctx.project_id))
+                if (not wanted or c.id in wanted) and (c.captions or {}).get("lines")]
+        clips = [(c.id, [ln["text"] for ln in c.captions["lines"]],
+                  [(ln["start"], ln["end"]) for ln in c.captions["lines"]]) for c in rows]
+    if not clips:
+        ctx.report(1.0, "No captions to translate")
+        return {"translated": 0}
+    ctx.report(0.1, f"Asking the AI to translate {len(clips)} clip(s) into {language}")
+    reasoner = make_reasoner(ctx.settings)
+    reply = reasoner.ask_json(translate_task(language, [(cid, lines) for cid, lines, _t in clips]),
+                              TRANSLATE_SCHEMA, check=ctx.check)
+    answers = {int(a["id"]): a for a in reply.get("clips") or [] if isinstance(a, dict) and "id" in a}
+    done, skipped = 0, []
+    with ctx.session() as s:
+        for cid, lines, times in clips:
+            got = [hooks_mod.no_links(str(x), 300) for x in (answers.get(cid) or {}).get("lines") or []]
+            clip = s.get(Clip, cid)
+            if clip is None:
+                continue
+            if len(got) != len(lines) or not all(got):
+                skipped.append(cid)
+                continue
+            clip.captions = {**clip.captions, "translation": {
+                "language": language, "by": getattr(reasoner, "name", "ai"), "at": iso(utcnow()),
+                "lines": [{"start": a, "end": b, "text": t} for (a, b), t in zip(times, got)],
+                "original": lines}}
+            done += 1
+        s.commit()
+    ctx.publish_project()
+    note = f"Translated {done} clip(s)" + (f"; {len(skipped)} kept their original captions (the answer did "
+                                           "not match their lines)" if skipped else "")
+    ctx.report(1.0, note)
+    return {"translated": done, "skipped": skipped}
+
+
+def explain_text(s: Session, window: str, metric: str) -> tuple[dict, str]:
+    """What "Explain Performance" sends: built the same way for the preview and for the request."""
+    model, _w = active_weights(s)
+    recs = learning_mod.records(s, None, model)
+    payload = learning_mod.explain_payload(recs, learning_mod.reports(recs, window, metric))
+    return payload, learning_mod.explain_task(payload)
+
+
+def _explain(ctx: StageContext) -> dict:
+    """"Explain Performance": rebuild the text, check it is exactly what the owner agreed to send, ask once
+    and keep the answer. Only reached through the consent check in the API."""
+    p = ctx.params
+    with ctx.session() as s:
+        _payload, text = explain_text(s, p.get("window", "d7"), p.get("metric", "views"))
+    if learning_mod.explain_hash(text) != p.get("hash"):
+        raise RuntimeError("The figures changed after you agreed to send them; nothing was sent.")
+    ctx.report(0.1, "Asking the AI to describe the patterns")
+    reasoner = make_reasoner(ctx.settings)
+    answer = reasoner.ask_json(text, learning_mod.EXPLAIN_SCHEMA, check=ctx.check)
+    with ctx.session() as s:
+        value = {**learning_mod.clean_explanation(answer), "by": getattr(reasoner, "name", "ai"),
+                 "made_at": iso(utcnow()), "hash": p.get("hash"), "window": p.get("window", "d7"),
+                 "metric": p.get("metric", "views"), "sent": text}
+        row = s.get(Setting, learning_mod.EXPLANATION_KEY)
+        if row is None:
+            s.add(Setting(key=learning_mod.EXPLANATION_KEY, value=value))
+        else:
+            row.value = value
+        s.commit()
+    ctx.report(1.0, "Explanation ready")
+    return {"patterns": len(value["patterns"])}
 
 
 YOUTUBE_DEFAULTS_KEY = "youtube_defaults"
@@ -1170,7 +1812,7 @@ def _upload(ctx: StageContext) -> dict:
     override = bool(ctx.params.get("override"))
     with ctx.session() as s:
         project = s.get(Project, ctx.project_id)
-        rights = project.rights_status
+        rights = publish_status(project)  # expired, invalid, pending or refused permission blocks the upload
         defaults = youtube_defaults(s)
         language = (((project.analysis or {}).get("transcript") or {}).get("language") or "").split("-")[0] or None
     http = yt.make_http()
@@ -1301,6 +1943,7 @@ def _final(ctx: StageContext) -> dict:
         clips = [c for c in _clip_rows(s, ctx.project_id)
                  if (c["id"] in wanted if wanted else c["review"] == "approved")]
         words = _words(s, ctx.project_id)
+        missed = ((project.analysis or {}).get("transcript") or {}).get("unworded") or []
         tracks = {t.id: t for t in load_track_infos(s)}
     if not clips:
         raise MediaError("No clips to render: approve at least one clip first.")
@@ -1321,7 +1964,8 @@ def _final(ctx: StageContext) -> dict:
             continue
         name = f"{_safe_name(title)}_{c['rank']:02d}" + (f"_part{c['part']}of{c['parts']}" if c["parts"] > 1 else "")
         dest = out_dir / f"{name}.mp4"
-        done = _render_clip(ctx, c, words, tracks, options, src, dest, final=True, on_progress=tick, credit=credit)
+        done = _render_clip(ctx, c, words, tracks, options, src, dest, final=True, on_progress=tick, credit=credit,
+                            unworded=missed)
         ctx.report(base + 0.95 / len(clips), f"Checking Short {n + 1} of {len(clips)}")
         others = [qc.words_of(e["captions"]) for i, e in extra.items()
                   if i != c["id"] and (e["moment_id"] is None or e["moment_id"] != extra[c["id"]]["moment_id"])]
@@ -1336,6 +1980,7 @@ def _final(ctx: StageContext) -> dict:
                        for x in quality["checks"]],
             "passed": quality["passed"], "score": quality["score"],
             "rights_status": rights, "rendered_at": iso(utcnow()), "story": done.get("story"),
+            "title": done.get("title"), "watermark": done.get("watermark"), "texts": done.get("texts") or [],
         }
         made += 1
         with ctx.session() as s:
@@ -1563,6 +2208,9 @@ PIPELINES: dict[str, Pipeline] = {
     "caption": Pipeline(stages=list(_CAPTION), on_finish=_ingest_finished, on_retry=_ingest_retried),
     # changing the music settings chooses music again and re-renders; the cuts stay as they are
     "remix": Pipeline(stages=[*_MUSIC, *_CAPTION], on_finish=_ingest_finished, on_retry=_ingest_retried),
+    # 11.5: the owner's edits (bounds, caption words): cut those clips again, then music, framing and captions
+    "edit": Pipeline(stages=[StageDef("edit_cut", "Cut the edited clip", _edit_cut), *_MUSIC, *_FRAME, *_CAPTION],
+                     on_finish=_ingest_finished, on_retry=_ingest_retried),
     # changing the layout or zoom plans the framing again (faces already found are reused) and re-renders
     "reframe": Pipeline(stages=[*_FRAME, *_CAPTION], on_finish=_ingest_finished, on_retry=_ingest_retried),
     # the finished 1080x1920 Shorts, for the approved clips or the ones named in the job:
@@ -1574,6 +2222,29 @@ PIPELINES: dict[str, Pipeline] = {
     # upload approved, rendered Shorts to the owner's channel as private videos
     "upload": Pipeline(stages=[StageDef("upload", "Upload to YouTube as private", _upload, max_attempts=3)],
                        on_finish=_ingest_finished, on_retry=_ingest_retried),
+    # "Suggest hooks": one AI request for the named clips; stores suggestions only
+    # (it leaves the project's status alone: a failed suggestion changes nothing about the project)
+    "hooks": Pipeline(stages=[StageDef("hooks", "Suggest hooks, titles and story", _suggest_hooks, max_attempts=1)]),
+    # Agent Studio A3: one AI request for one clip; stores a proposal, which the owner applies
+    "director": Pipeline(stages=[StageDef("director", "Plan the edit (Director)", _director, max_attempts=1)]),
+    # Agent Studio A5: one instruction to a finished, checked Short that waits for the owner's approval.
+    # It asks the AI for the plan and, like any final render of a clip without text, for the title and description.
+    "agent_edit": Pipeline(stages=[StageDef(name, label, _in_run(fn), attempts) for name, label, fn, attempts in (
+        ("studio_check", "Check what is known about the video", _studio_check, 1),
+        ("director", "Plan the Short (Director)", _director, 1),
+        ("studio_clip", "Make the new Short from the plan", _studio_new_clip, 2),
+        ("edit_cut", "Cut the pieces", _edit_cut, 2),
+        ("music", "Choose music", _music, 2),
+        ("framing", "Frame the shot", _framing, 2),
+        ("captions", "Render the preview with captions and music", _captions, 2),
+        ("text", "Write the title and description", _write_text, 2),
+        ("final", "Render and check the final Short", _final, 2),
+    )], on_finish=_studio_finished, on_retry=_ingest_retried),
+    # 11.3: translate caption lines (asks the AI, only on the owner's request with consent)
+    "translate": Pipeline(stages=[StageDef("translate", "Translate captions (sent with your consent)", _translate,
+                                           max_attempts=1)]),
+    "explain": Pipeline(stages=[StageDef("explain", "Explain performance (sent with your consent)", _explain,
+                                         max_attempts=1)]),
     "text": Pipeline(stages=[StageDef("text", "Write titles and descriptions", _write_text)],
                          on_finish=_ingest_finished, on_retry=_ingest_retried),
     "ingest_url": Pipeline(
@@ -1587,6 +2258,12 @@ PIPELINES: dict[str, Pipeline] = {
         on_finish=_ingest_finished,
         on_retry=_ingest_retried,
     ),
+    # the owner's own YouTube Analytics figures, fetched only when the owner asks (Phase 12)
+    "analytics": Pipeline(stages=[StageDef("analytics_videos", "Read figures for uploaded Shorts",
+                                           analytics.stage_videos, max_attempts=2),
+                                  StageDef("analytics_channel", "Read channel figures",
+                                           analytics.stage_channel, max_attempts=2)],
+                          on_finish=analytics.job_finished),
     "selftest": Pipeline(
         stages=[
             StageDef("tools", "Check FFmpeg", _check_tools, max_attempts=1),

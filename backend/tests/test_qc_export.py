@@ -235,6 +235,9 @@ def test_hashtags_are_cleaned_and_shorts_always_last():
     assert tags[-1] == "#Shorts" and tags.count("#gta6") + tags.count("#GTA6") == 1
     assert "#fun" in tags and "#funny" in tags and all(" " not in t for t in tags)
     assert len(md.clean_hashtags([f"t{i}" for i in range(20)], None)) == md.HASHTAGS_MAX
+    want = ["#SciFi", "#film", "#VFX", "#Blender", "#Drama", "#Shorts"]
+    for one in ("#SciFi #film #film #VFX #Blender #Drama", "SciFi, film, VFX, Blender, Drama", "SciFi film VFX Blender Drama film"):
+        assert md.clean_hashtags([one], None) == want, "several tags in one entry are several tags"
 
 
 class OneAnswer:

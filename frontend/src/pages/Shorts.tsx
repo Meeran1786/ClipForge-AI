@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type ExportResult, type PublishChecklist, type ShortRow } from '../api'
 import { QualityList, ScoreBadge } from '../components/Quality'
-import { CATEGORY_LABEL, RIGHTS } from '../format'
+import { clipName, CATEGORY_LABEL, RIGHTS } from '../format'
 import { Badge, Empty, ErrorNote, PageHeader, Section, Spinner } from '../ui'
 
 function TextEditor({ row }: { row: ShortRow }) {
@@ -397,7 +397,7 @@ function ShortCard({ row, onExported }: { row: ShortRow; onExported: (r: ExportR
         <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-semibold">
-              Clip {row.rank}
+              {clipName(row.rank)}
               {row.parts > 1 && ` · Part ${row.part} of ${row.parts}`}
             </span>
             {row.category && <Badge tone="info">{CATEGORY_LABEL[row.category] ?? row.category}</Badge>}
@@ -521,7 +521,7 @@ function ProjectGroup({ rows }: { rows: ShortRow[] }) {
           </p>
           {result.refused.map((r) => (
             <p key={r.clip_id} className="text-xs text-bad">
-              Clip {r.rank}
+              {clipName(r.rank)}
               {r.part > 1 ? ` part ${r.part}` : ''} not exported: {r.reason}
             </p>
           ))}
@@ -548,7 +548,7 @@ export default function Shorts() {
   return (
     <>
       <PageHeader
-        title="Generated Shorts"
+        title="YouTube publishing"
         subtitle="Approved and rendered Shorts: quality checks, title, description and hashtags, and export."
       />
       <ScheduleCard />

@@ -10,8 +10,8 @@ export default function Analysis() {
   return (
     <>
       <PageHeader
-        title="AI analysis"
-        subtitle="Pick a project to see its video, processing stages and, from Phase 4, the moments ClipForge found."
+        title="Projects"
+        subtitle="Every project: its video, processing stages, the moments ClipForge found and its clips."
         actions={
           <Link to="/new" className="btn btn-primary">
             New project

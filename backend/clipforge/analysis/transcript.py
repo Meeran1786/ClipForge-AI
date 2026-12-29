@@ -50,6 +50,31 @@ VAD_PRESETS: dict[str, dict[str, Any] | None] = {
 }
 
 
+# Speech heard with no words (2026-12-08). The speech model can skip shouting over game sound and write
+# nothing; asked again on its own, it invents text ("Wait a sec" four times). The speech detector does hear
+# it, so those stretches are recorded and the caption check points them out. No words are ever guessed.
+HEARD_SPEECH_VAD = {"threshold": 0.5, "min_silence_duration_ms": 300, "speech_pad_ms": 100}
+UNWORDED_MIN = 1.0  # a stretch shorter than this is a breath or a laugh, not missing words
+WORD_MARGIN = 0.4  # speech this close to a word is that word's own start or tail
+
+
+def unworded(heard: list[tuple[float, float]], rows: list[dict[str, Any]]) -> list[list[float]]:
+    """The parts of `heard` (speech-detector spans, video clock) at least UNWORDED_MIN long with no word nearby."""
+    words = sorted((float(w["s"]), float(w["e"])) for r in rows for w in r.get("words") or [])
+    out: list[list[float]] = []
+    for a, b in heard:
+        cur = a
+        for ws, we in words:
+            if we + WORD_MARGIN <= cur or ws - WORD_MARGIN >= b:
+                continue
+            if ws - WORD_MARGIN - cur >= UNWORDED_MIN:
+                out.append([round(cur, 2), round(ws - WORD_MARGIN, 2)])
+            cur = max(cur, we + WORD_MARGIN)
+        if b - cur >= UNWORDED_MIN:
+            out.append([round(cur, 2), round(b, 2)])
+    return out
+
+
 @dataclass
 class Word:
     start: float
@@ -179,6 +204,14 @@ class WhisperTranscriber:
             end = words[-1].end if words else round(seg.end, 2)
             segments.append(Segment(start, max(end, start), text, words))
         return segments, getattr(info, "language", None)
+
+
+    def heard_speech(self, audio: np.ndarray, offset: float) -> list[tuple[float, float]]:
+        """Where the speech detector hears a voice in `audio`, on the video's clock. Small and quick: no text."""
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        spans = get_speech_timestamps(audio, VadOptions(**HEARD_SPEECH_VAD))
+        return [(offset + s["start"] / SAMPLE_RATE, offset + s["end"] / SAMPLE_RATE) for s in spans]
 
 
 def make_transcriber(settings: Settings) -> Transcriber:

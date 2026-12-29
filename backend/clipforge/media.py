@@ -434,6 +434,33 @@ def _video_codec(settings: Settings, final: bool, fps: float) -> list[str]:
             "-g", gop]
 
 
+TRANSITION_SECONDS = 0.5  # a crossfade or dip at a join, half on each side
+
+
+def _half_frames(ranges: list[tuple[float, float]], join: int, fps: float) -> int:
+    """Frames on each side of join `join` (between ranges join and join+1), never more than a third of either."""
+    if join < 0 or join >= len(ranges) - 1:
+        return 0
+    shortest = min(ranges[join][1] - ranges[join][0], ranges[join + 1][1] - ranges[join + 1][0])
+    return max(0, int(min(TRANSITION_SECONDS / 2, shortest / 3) * fps))
+
+
+def _dim(frame, share: float):
+    import numpy as np
+
+    share = min(max(share, 0.0), 1.0)
+    return frame if share >= 0.999 else (frame.astype(np.float32) * share).astype(np.uint8)
+
+
+def _blend(frame, other, share: float):
+    """`share` of `frame` and the rest of `other` (same size)."""
+    import numpy as np
+
+    if other.shape != frame.shape:
+        return frame
+    return (frame.astype(np.float32) * share + other.astype(np.float32) * (1.0 - share)).astype(np.uint8)
+
+
 def render_framed(
     settings: Settings,
     src: Path,
@@ -454,8 +481,14 @@ def render_framed(
     check: Callable[[], None] | None = None,
     on_progress: Callable[[float], None] | None = None,
     voice: VoiceSpec | None = None,
+    transition: str | list[str] = "cut",
 ) -> Path:
     """A 9:16 render where every frame is built in Python by `draw(frame, clip_time)` and piped to FFmpeg.
+
+    `transition` is what the picture does where two ranges meet (11.5): "cut", "crossfade" (the two sides
+    blend over TRANSITION_SECONDS, using picture just past each edge) or "dip" (down to black and up again).
+    Either keeps the clip's length and timing, and only the picture changes: the sound stays a straight cut.
+    A list gives one transition per join (Agent Studio); a list of the wrong length is read as all cuts.
 
     The source is decoded at `decode_size`, frame by frame across the ranges;
     `draw` returns the composed frame at the output size. Captions are burned on
@@ -505,13 +538,48 @@ def render_framed(
         try:
             assert proc.stdin is not None
             offset = 0.0
-            for a, b in ranges:
+            if isinstance(transition, str):
+                kinds = [transition] * (len(ranges) - 1)
+            else:
+                kinds = list(transition) if len(transition) == len(ranges) - 1 else ["cut"] * (len(ranges) - 1)
+            kinds = [k if k in ("crossfade", "dip") else "cut" for k in kinds]
+            tail: list = []  # crossfade: picture just past the previous range's end, to blend into this one
+            for i, (a, b) in enumerate(ranges):
                 count = max(1, round((b - a) * fps))
+                kind_in = kinds[i - 1] if i > 0 else "cut"
+                kind_out = kinds[i] if i < len(ranges) - 1 else "cut"
+                half_in = _half_frames(ranges, i - 1, fps) if kind_in != "cut" else 0
+                half_out = _half_frames(ranges, i, fps) if kind_out != "cut" else 0
+                head: list = []  # crossfade: picture just before the next range's start
+                if kind_out == "crossfade" and half_out:
+                    na = ranges[i + 1][0]
+                    head = list(read_frames(settings, src, max(0.0, na - half_out / fps), na, fps, decode_size))
+                    head = head[-half_out:]
+                extra = half_out if kind_out == "crossfade" else 0
+                next_tail: list = []
                 k = 0
-                for frame in read_frames(settings, src, a, b, fps, decode_size):
+                for frame in read_frames(settings, src, a, b + extra / fps, fps, decode_size):
                     if k >= count:
+                        if len(next_tail) < extra:
+                            next_tail.append(frame)
+                            continue
                         break
-                    last = draw(frame, offset + k / fps)
+                    t = offset + k / fps
+                    out = draw(frame, t)
+                    if half_in and k < half_in:  # just after a join
+                        u = 0.5 + 0.5 * (k + 0.5) / half_in  # this side's share, rising to 1
+                        if kind_in == "dip":
+                            out = _dim(out, 2 * u - 1)
+                        elif k < len(tail):
+                            out = _blend(out, draw(tail[k], max(0.0, offset - 1 / fps)), u)
+                    elif half_out and k >= count - half_out:  # just before a join
+                        j = k - (count - half_out)
+                        u = 1.0 - 0.5 * (j + 0.5) / half_out  # this side's share, falling to one half
+                        if kind_out == "dip":
+                            out = _dim(out, 2 * u - 1)
+                        elif head:
+                            out = _blend(out, draw(head[min(j, len(head) - 1)], offset + (b - a)), u)
+                    last = out
                     proc.stdin.write(last.tobytes())
                     k += 1
                     written += 1
@@ -524,6 +592,7 @@ def render_framed(
                     proc.stdin.write(last.tobytes())
                     k += 1
                     written += 1
+                tail = next_tail
                 offset += b - a
             proc.stdin.close()
             proc.wait()
@@ -689,3 +758,17 @@ def make_thumbnail(settings: Settings, src: Path, dest: Path, at_seconds: float)
     if not dest.is_file() or dest.stat().st_size == 0:
         raise MediaError("Could not read a frame from the video")
     return dest
+
+
+def file_fingerprint(path: Path, chunk: int = 1024 * 1024) -> str:
+    """A local video's identity without reading it all: its size and a hash of its first and last MB."""
+    import hashlib
+
+    size = path.stat().st_size
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        h.update(f.read(chunk))
+        if size > chunk:
+            f.seek(max(chunk, size - chunk))
+            h.update(f.read(chunk))
+    return f"file:{size}:{h.hexdigest()[:20]}"

@@ -197,8 +197,10 @@ def test_a_prepared_video_is_analysed(client, sample_video, fake_stt):
 
     assert ready["analysis"]["transcript"] == {
         "chunks_done": 1, "lines": 1, "language": "en", "model": "fake-stt", "done": True,
+        "unworded": [],  # the stand-in has no speech detector
     }
-    assert ready["analysis"]["video"] == {"cuts": 0}
+    assert ready["analysis"]["video"] == {"cuts": 0, "fades": 0, "camera_moves": 0}
+    assert ready["analysis"]["scene"]["source"] == "measured"
     assert ready["analysis"]["audio"]["events"] == 0
 
     signals = client.get(f"/api/projects/{project['id']}/signals").json()
@@ -296,3 +298,33 @@ def test_long_curves_are_shrunk_for_drawing_but_keep_their_peaks(client, setting
     assert len(signals["loudness"]) <= 500
     assert max(signals["loudness"]) == -3.0
     assert signals["loudness_hop"] == pytest.approx(0.5 * 18)
+
+
+# ---- Watch benchmark fix (2026-12-08): speech heard with no words ----------------------
+
+
+def test_speech_heard_with_no_words_is_recorded_with_the_transcript(client, sample_video, fake_stt):
+    # the stand-in writes words at 0.2-0.9 s; its "detector" also hears a voice from 0.3 to 2.5 s
+    fake_stt.heard_speech = lambda audio, offset: [(offset + 0.3, offset + 2.5)]
+    project = client.post("/api/projects", json={"source": "local", "path": str(sample_video)}).json()
+    ready = wait_status(client, project["id"], "ready")
+    assert ready["analysis"]["transcript"]["unworded"] == [[1.3, 2.5]], "the part with no word near it"
+
+
+def test_a_detector_that_fails_leaves_the_transcript_as_it_is(client, sample_video, fake_stt):
+    def broken(audio, offset):
+        raise RuntimeError("no detector here")
+
+    fake_stt.heard_speech = broken
+    project = client.post("/api/projects", json={"source": "local", "path": str(sample_video)}).json()
+    ready = wait_status(client, project["id"], "ready")
+    assert ready["analysis"]["transcript"]["lines"] == 1 and ready["analysis"]["transcript"]["unworded"] == []
+
+
+def test_unworded_keeps_only_long_stretches_away_from_words():
+    from clipforge.analysis.transcript import unworded
+
+    rows = [{"words": [{"s": 64.0, "e": 64.96, "w": "at"}, {"s": 71.32, "e": 71.72, "w": "101"}]}]
+    assert unworded([(65.56, 67.27), (67.55, 68.55), (70.81, 71.5)], rows) == [[65.56, 67.27], [67.55, 68.55]]
+    assert unworded([(10.0, 10.8)], []) == [], "under a second"
+    assert unworded([(0.0, 5.0)], [{"words": [{"s": 2.0, "e": 2.5, "w": "hi"}]}]) == [[0.0, 1.6], [2.9, 5.0]]

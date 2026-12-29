@@ -35,6 +35,10 @@ body {
 }
 
 @layer components {
+  /* a grid column may shrink below its content's width, so long names truncate instead of widening the page */
+  .grid > * {
+    min-width: 0;
+  }
   .card {
     @apply rounded-xl border border-line bg-panel;
   }

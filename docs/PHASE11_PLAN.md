@@ -520,9 +520,9 @@ server (today the checklist is assembled in the browser):
 | Processing queue | — | new (11.7) |
 | Detected moments | Moments panel | new page wrapping the panel |
 | Clip editor | Clip editor | extended (11.5) |
-| Captions studio | inside the Clip editor | own tab (11.3) |
+| Captions studio | own page `/captions` (2026-12-09) | own tab (11.3) |
 | Music library | inside Settings | own page |
-| Thumbnail studio | — | new (11.4) |
+| Thumbnail studio | own page `/thumbnails` (2026-12-09) | new (11.4) |
 | Brand kit | — | new (11.6) |
 | YouTube publishing | Generated Shorts | rename; checklist (11.9) |
 | Performance analytics | — | new (11.8) |
@@ -580,7 +580,48 @@ Google Cloud client); 11.1 starts after it, and 11.9 does not depend on it.
 | --- | --- |
 | 11.9 YouTube Shorts optimisation | Done 2026-11-17 (see below) |
 | 11.1 Advanced viral intelligence | Done 2026-11-17 (see below; the owner skipped the Phase 10 private upload, so it no longer waited) |
-| 11.2–11.8, 11.10 | Not started. 11.8 analytics needs a connected channel, so it waits until the owner sets one up |
+| 11.7 Batch processing | Done 2026-12-09 (see below) |
+| 11.8 Performance feedback loop | Covered by Phase 12 (docs/PHASE12_PLAN.md) |
+| 11.4 Title, description and thumbnail studio | Done 2026-12-09 (see TASKS.md) |
+| 11.6 Creator brand kit | Done 2026-12-09 (see TASKS.md) |
+| 11.3 Caption intelligence | Done 2026-12-09 (see TASKS.md) |
+| 11.2 Scene understanding | Done in part 2026-12-09: local measurement only, speaker guess from mouth movement (see TASKS.md); no AI frame events |
+| 11.5 Manual clip editor | Done in part 2026-12-09: bounds, word fixes, revisions, restore (see TASKS.md) |
+| 11.10 Unified creator studio | Done in part 2026-12-09: grouped navigation, queue and library pages, phone width (see TASKS.md) |
+
+**Phase 11 closed 2026-12-09.** Every milestone is built or covered (11.8 by
+Phase 12). What was left out, and why, is listed under each item in TASKS.md:
+AI frame events and the speaker guess (11.2), per-clip style, camera offset,
+music volume and join transitions (11.5), separate moments, captions and
+thumbnail pages (11.10). Full suite and build results are in ROADMAP.md.
+
+### 11.7 as built
+
+- **Queue.** One worker as before. `jobs.priority` (nullable, −10 to 10) orders
+  the queue, then age; the API gives each queued job its `queue_position`, and
+  the job panel shows it with **Move up**.
+- **Pause and resume** at the next stage boundary (`POST /api/jobs/{id}/pause`,
+  `/resume`). Finished stages are kept; a paused job survives a restart.
+  Not built: pausing inside a stage (the plan's chunk boundary for
+  transcription), and the planned `jobs.paused_at` column (not needed: the
+  status says it).
+- **Free space.** A heavy job (ingest, analyse, detect, cut, caption, remix,
+  reframe, final) does not start with under 3 GB free and fails with the
+  reason; Retry when there is room.
+- **Duplicates.** `projects.fingerprint` (nullable): a local file by size and
+  a hash of its first and last MB; a link by its YouTube or Twitch video id
+  (any link form). A repeat is refused with 409 unless `allow_duplicate`;
+  the form offers "Add anyway".
+- **Several videos.** `POST /api/projects/batch` (1–20 items, shared rights
+  and options) creates each project like a single one and lists what it
+  skipped and why. New project takes one link or path per line.
+- **Paused counts as busy** wherever a running job blocks a change.
+
+Tests: `test_batch.py` (7): priority order and range, pause at a boundary and
+resume without re-running, a paused job across a restart, the free-space
+refusal, fingerprints of every YouTube link form, the duplicate question, and
+a batch with a repeat and a missing file. The browser check on the test server
+added two files at once, then paused, resumed and refused a repeat.
 
 ### 11.1 as built
 

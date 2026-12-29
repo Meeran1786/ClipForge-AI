@@ -76,8 +76,9 @@ class Source:
     url: str | None
     rights_status: str
     language: str | None = None
-    required_hashtags: list[str] = field(default_factory=list)
-    channel_url: str | None = None  # the creator's channel: the request to streamers promises a link to it  # a streamer's or campaign's must-have tags
+    required_hashtags: list[str] = field(default_factory=list)  # a streamer's or campaign's must-have tags
+    tone: str | None = None  # the brand kit's tone for titles (11.6), in the owner's words
+    channel_url: str | None = None  # the creator's channel: the request to streamers promises a link to it
 
 
 @dataclass
@@ -113,7 +114,7 @@ For each clip below write:
   those are added separately.
 - hashtags: 3 to 6 relevant hashtags, each one word, without spaces, starting with #. Do not include #Shorts.
 - pinned_comment: one short question in {lang} that invites viewers to reply, about this clip.
-Do not say the clip is official, licensed, fair use or approved by anyone. Do not mention part numbers;
+{f"The creator wants this tone: {source.tone}. Keep to it, within the rules above." + chr(10) if source.tone else ""}Do not say the clip is official, licensed, fair use or approved by anyone. Do not mention part numbers;
 they are added separately.
 
 {chr(10).join(blocks)}
@@ -124,10 +125,21 @@ Return JSON with one entry per clip, using the clip numbers given."""
 _HASHTAG = re.compile(r"[^\w]", re.UNICODE)
 
 
+HASHTAG_LONG = 25  # letters; an entry with spaces that would make a longer tag is several tags in one
+
+
+def _split_tags(entry: str) -> list[str]:
+    """The tags in one entry. The AI sometimes answers "#a #b, #c" as one; joined, they made one unreadable tag."""
+    out = []
+    for part in re.split(r"[#,;\n]", str(entry)):
+        out += part.split() if len(_HASHTAG.sub("", part)) > HASHTAG_LONG else [part]
+    return out
+
+
 def clean_hashtags(tags: list[str], category: str | None, required: list[str] | None = None) -> list[str]:
     """#Shorts last, required tags (a permission's conditions) first and never dropped, the writer's after."""
     out: list[str] = []
-    for t in [*(required or []), *tags, category or "", "Shorts"]:
+    for t in [*(required or []), *(x for t in tags for x in _split_tags(t)), category or "", "Shorts"]:
         word = _HASHTAG.sub("", str(t).lstrip("#"))
         if not word or word.isdigit():
             continue
@@ -229,7 +241,16 @@ def write(
         tags = clean_hashtags(list(a.get("hashtags") or []), c.category, source.required_hashtags)
         notes = []
         title = clean_title(a["title"], c.part, c.parts)
-        if len(" ".join(str(a["title"]).split())) > TITLE_AIM:
+        from .hooks import clickbait_problems  # here: hooks imports this module
+
+        known = " ".join(x for x in (source.title, source.original_title, source.creator, source.channel) if x)
+        problems = clickbait_problems(re.sub(r"\s*\(Part \d+/\d+\)$", "", title), c.said, known)
+        if problems:  # the AI's title claims more than the clip shows: a plain one, and why
+            fallback = plain(c, source, credit, "")
+            title = fallback.title
+            notes.append(f"The AI's title “{' '.join(str(a['title']).split())[:TITLE_MAX]}” was not used: "
+                         f"{'; '.join(problems)}. A plain title was made; edit it or ask for it again.")
+        if not problems and len(" ".join(str(a["title"]).split())) > TITLE_AIM:
             notes.append(f"The title was shortened to {TITLE_AIM} characters.")
         out[c.id] = Written(
             title=title,

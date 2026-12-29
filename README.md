@@ -77,12 +77,20 @@ Options: `--port 9000`, `--no-browser`, `--data-dir <folder>`.
 - Picking needs an AI provider: the Antigravity command-line tool, signed in,
   or a Gemini API key in `.env`. Without one the video, timeline and
   transcript are still produced and the project says why moments are missing.
+  ClipForge can have its own Antigravity sign-in, separate from other tools on
+  the PC: set `CLIPFORGE_AGY_HOME` in `.env` (for example
+  `D:\Youtube automation\ClipForge-AI\data\agy_home`), run `clipforge-agy.cmd`
+  once and sign in on Google's page, then restart ClipForge.
+  `clipforge-agy.cmd usage` shows that account's quota.
 - Each selected moment is cut into a clip by the Smart Duration engine. You
   choose a target length (15, 20, 30, 35, 45, 60, 90 seconds or your own) and
   a mode: Strict (never longer), Smart (a little over or under so a sentence
   can finish) or Flexible (as long as the moment needs). A clip always starts
   at the beginning of a sentence and ends after a finished one; if nothing
-  complete fits, it says so instead of cutting a sentence. Long moments can
+  complete fits, it says so instead of cutting a sentence. Where the speech
+  model left out a full stop, its own line break followed by a short pause
+  and a capital letter counts as one, and a clip does not end on a line that
+  opens a new thought ("And in the final hours"). Long moments can
   be split into connected Part 1 / Part 2 clips at finished sentences.
 - Every clip has a plain preview, its target against actual length with the
   reason for any difference, a list of checks it passed, and Approve / Reject
@@ -97,7 +105,11 @@ Options: `--port 9000`, `--no-browser`, `--data-dir <folder>`.
   animation speed for the whole project, so connected parts match, and
   re-renders the previews. Each clip shows whether its captions passed the
   timing and placement checks, and which words the speech model was unsure
-  of; those are shown as heard, never guessed.
+  of; those are shown as heard, never guessed. Where a voice can be heard
+  but the speech model wrote no words (shouting over game sound, people
+  talking at once), the clip's caption check says when, so you can listen
+  and decide; no words are invented for it. A number the speech model wrote
+  in two pieces ("$100" and ",000") is shown as one word.
 - Captions sit just below the middle of the Short (60% down) by default, in
   the centre of the width. They stay clear of YouTube's own controls: the
   like, comment and share buttons on the right, and the channel name and title
@@ -120,11 +132,19 @@ Options: `--port 9000`, `--no-browser`, `--data-dir <folder>`.
   until a matching licensed track is added.
 - Vertical framing. Faces are found in every clip on this computer (no AI).
   A streamer's facecam is recognised once for the whole video, and its box is
-  lined up with the overlay's edges. Layouts: full screen following the
-  speaker's face, split screen (streamer on top, gameplay below), gameplay
-  with the facecam in a corner, or a facecam reaction. Automatic picks split
-  screen when there is a facecam and full screen otherwise; each clip can be
-  changed in the Clip editor. The camera glides after the face, cuts with the
+  lined up with the overlay's edges. Layouts: whole picture, stacked (nothing
+  cropped: the whole facecam in a bordered panel on top, the whole landscape
+  picture below it at full width, both over a blurred copy, captions on the
+  blur under the picture; the facecam panel is hidden while the video cuts
+  away to another shot and nobody is in the facecam), full screen following
+  the speaker's face, split
+  screen (streamer on top, gameplay below), gameplay with the facecam in a
+  corner, or a facecam reaction. Automatic picks the stacked layout for a
+  landscape video (since 2026-12-07; split screen and full screen crop, and
+  could cut faces) and full screen for an upright one; each clip can be
+  changed in the Clip editor. The "Reel" caption style (plain white lines,
+  shouted words in yellow) and "Reel" title preset (one small yellow line)
+  go with it. The camera glides after the face, cuts with the
   scene, and pushes in slowly on the key moment. Captions move up or down if
   they would cover a face, and connected parts get a "PART 1/2" label for
   their first seconds, placed clear of faces and captions. Each clip says
@@ -178,6 +198,64 @@ Options: `--port 9000`, `--no-browser`, `--data-dir <folder>`.
   uploads a day on a new project, and keeps videos from projects it has not
   audited private (publish those in YouTube Studio).
 
+## Creator Studio (Phase 11, finished 2026-12-09)
+
+- **Clip editor → Edit the cut**: move a clip's start and end, or click a
+  word to start before it or end after it. A cut inside a word or in the
+  middle of a sentence is flagged and needs "Cut here anyway" (recorded with
+  the clip). Fix a caption word the speech-to-text got wrong: it keeps its
+  timing and is marked as your change. Every save is kept in the history, and
+  "Restore the AI's cut" goes back exactly. Re-cutting the project keeps your
+  edits on the same moment. A clip can also have its own caption style,
+  music level and camera (move and zoom), and a crossfade or dip to black
+  where its pieces join (picture only; the sound stays a straight cut).
+- **Clip editor → Thumbnail**: real frames of the final Short, ranked by
+  sharpness, light and faces; add words and your logo; 1280×720 and
+  1080×1920 go into the export folder, and can be sent to an uploaded Short.
+- **Clip editor → Key words and translation**: key words in the emphasis
+  colour (only words said in the clip), and a translated caption track sent
+  to the AI only with your consent.
+- **Caption style**: Podcast and Storytelling presets, swear-word masking
+  (f***), unsure words shown fainter.
+- **Brand kit** page: caption look, layout, title tone, thumbnail look and a
+  logo watermark kept clear of faces and text; pick one under a project's
+  clip settings.
+- **Processing queue** page: every job in order, with pause, resume, move up
+  and cancel. New project takes several links or files at once.
+- **Scene**: the Clip editor's Framing section lists how many people are on
+  screen and the clip's cuts, fades and sudden camera moves, all measured
+  (no AI). Videos analysed before 2026-12-09 have no fades or camera moves
+  until "Run analysis again" (which also asks the AI to pick moments again).
+  It also guesses who is speaking, from mouth movement while words are heard
+  (no AI; voices are not recognised), and when two people do not fit in the
+  frame together the camera goes to whoever seems to be speaking.
+- **Score model 3** (Settings): model 2 plus "pace", how often the picture
+  changes in a moment compared with the rest of the video. Its weights are
+  made from your model 2 weights; models 1 and 2 are kept as they are, and
+  nothing changes until you choose model 3.
+- **Emoji above the captions** (caption style, off by default): picked by
+  code from a fixed word list when the word is said, drawn as a picture
+  above the line; the words stay exactly as heard. Needs the Noto Emoji
+  pictures in `tools\emoji` (see "Set up on a new machine").
+- **Agent Studio** page: say what the Short should be, and the Director (one AI
+  request) proposes an edit you can read and apply. Then trim, split, move, add
+  or remove pieces on the timeline. Your changes never ask the AI, play as a
+  draft before rendering, and can be undone.
+  Each piece can have a moving camera, a punch-in, shake or flash at an exact moment, and an animated text of
+  your own; captions can pop, slide, fade or build up word by word.
+  A piece or the whole clip can have a colour look (warm, cool, vivid, faded, moody, black and white) or your own
+  brightness, contrast, saturation and warmth.
+  **Make a new Short** goes all the way instead: from one instruction to a
+  rendered, checked Short with a title, which waits for your approval. It asks the AI twice (the plan, and the
+  title and description), leaves your other clips alone, and shows the time, memory and AI use of each step.
+- **Captions studio** and **Thumbnail studio** pages: the same clip as the
+  Clip editor, with only the caption panels, or only the title and thumbnail.
+- **Detected moments** page: the moments found in any project, with their
+  scores and reasons.
+- **Hashtags every Short must carry** (up to five), under a project's clip
+  settings.
+- The menu is grouped (Create, Library, Publish, Account) and works on a phone.
+
 ## Set up on a new machine
 
 The repository does not contain the Python environment, the built dashboard or
@@ -196,6 +274,10 @@ FFmpeg. After cloning:
    from github.com/opencv/opencv_zoo (`models/face_detection_yunet`, MIT
    licence). Without it the app still works but keeps the centre of the
    picture instead of following faces.
+8. For emoji above the captions (optional), put Noto Emoji's 128 px pictures
+   in `tools\emoji\` as `emoji_u<code>.png` (github.com/googlefonts/noto-emoji,
+   `2D/png/128`; Apache 2.0). The codes used are the keys of `EMOJI` in
+   `backend/clipforge/caption_emoji.py`. A missing picture is left out.
 
 ## Story mode (your narration)
 
@@ -207,6 +289,29 @@ Then render the final Short. Shorts of someone else's stream are only scheduled
 automatically once they carry at least 4 s of your narration. Stickers are drawn
 by ClipForge as text; music can come from a YouTube Audio Library folder
 (Settings → Music library → "Add a folder"), with moods guessed per track.
+
+## Opening title (your words over the first 3 seconds)
+
+In the Clip editor, **Opening title** puts your own title, and an optional
+subtitle, over the start of the Short. It is burned into the final MP4.
+
+1. Open the Clip editor, choose the project and the clip.
+2. Type the title (and a subtitle if you like). Leave it empty for no title;
+   untick "Show a title on this Short" to turn it off without losing the text.
+3. Pick a style (Gaming punch, Boxed headline, Cinema band, Clean), then change
+   anything: how long it shows (3 s by default), top / centre / bottom, font,
+   size, colours, outline, shadow, background, entry and exit animation,
+   capitals, an accent bar, and a logo (an image you own; PNG with a
+   transparent background looks best).
+4. The live preview on the right is a real frame of this Short, drawn by the
+   same renderer, with its captions. Drag the slider or press Entry, Middle,
+   Exit and After to see the animation and the moment it disappears.
+5. Save the title, approve the clip, and press "Render the final Short".
+
+ClipForge keeps the title clear of the captions, the PART label, the creator
+credit, faces and YouTube's own buttons and title area, shrinking or moving it
+if it must; the editor says when it did. It cannot see text or a HUD that is
+part of the gameplay itself, so choose the position there.
 
 ## Posting schedule and hooks
 
@@ -229,10 +334,12 @@ by ClipForge as text; music can come from a YouTube Audio Library folder
 
 Paste a streamer's YouTube, Twitch or Kick channel link. ClipForge reads their
 public profile and any link-in-bio page for a contact address, writes a
-personal request from your template, and sends it from your Gmail: by default
-at most 5 a day, 20 minutes apart, with one follow-up after 7 days and the
-request closed as "no reply" a fortnight later. Replies are noticed
-automatically and kept in `data/permissions`. Silence is never permission;
+personal request from your template, and sends it from your Gmail **only when
+you press Send now** (at most 5 a day by default). Nothing is ever sent in the
+background. After 7 days without a reply the request shows "Send follow-up";
+the follow-up goes only when you press it. A request with no reply is closed
+as "no reply" a fortnight later. Replies are noticed automatically and kept in
+`data/permissions`. Silence is never permission;
 only your "They said yes" click is, and then new projects from that streamer
 get "creator permission" with the record, after a check that each video really
 is theirs. A "no" withdraws it and that address is never written to again.
@@ -242,6 +349,46 @@ that project, then Connect Gmail on the Permissions page. Twitch profile text
 needs `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` in `.env`. YouTube hides
 many business emails behind a CAPTCHA ("View email address"), which ClipForge
 does not get past: paste those in by hand.
+
+## YouTube Analytics and Performance (Phase 12)
+
+ClipForge can read your channel's YouTube Analytics for the Shorts it
+uploaded: views, engaged views, watch time, average view duration and
+percentage, likes, comments, shares and subscribers gained or lost. It also
+reads a 90-day daily series and channel totals. Collection is **off by
+default** and needs its own sign-in (`yt-analytics.readonly`, read only),
+separate from the YouTube upload and Gmail connections. Turn on the YouTube
+Analytics API in the same Google Cloud project.
+
+Figures are fetched only when you ask, at most once a day unless you press
+Refresh, and stored with their source: actual, estimated (for example the
+subscriber total, which YouTube rounds) or unavailable. A missing figure is
+never shown as zero. "Viewed vs swiped away" is not in the API and is always
+shown as unavailable. "Delete all" removes every stored figure; nothing is
+sent to an AI unless you ask for "Explain performance" and agree to the exact
+text shown.
+
+The **Performance** page shows the figures, trends, best and worst Shorts and
+progress towards the YouTube Partner Programme thresholds (with links to
+YouTube's own pages; reaching a number does not mean acceptance). Below them,
+"What the figures show" compares groups of Shorts (from 5 each), suggests a
+weight or default change (from 10 each) that you apply or ignore, keeps a
+history you can revert, and records one experiment at a time. Every finding
+is worded as correlation, not cause.
+
+The **Dashboard** has a "Today" panel: best unused moments, clips to review,
+Shorts ready to upload, what is scheduled and recent results, with a daily
+target you set. The **Clip editor** has "Suggest hooks": opening lines, titles,
+caption ideas and better edges from one AI request, used only when you choose.
+**Settings** lets you choose score model 1 (the original) or model 2 (adds
+payoff, dialogue and on-screen activity) and edit each model's weights;
+switching re-scores without the AI and can always be switched back.
+
+Rights can now also be "permission pending" or "not authorised", with an
+optional end date and conditions; ClipForge refuses to publish in those cases.
+
+Before the app changes the database's tables (as it does once for these
+figures), it saves a checked copy in `data/backups/`.
 
 ## Set up on macOS
 
@@ -265,6 +412,7 @@ does not get past: paste those in by hand.
 | `frontend` | React dashboard (`npm run build` after changing it) |
 | `tools/ffmpeg` | FFmpeg and ffprobe (not in git) |
 | `tools/models` | the YuNet face model (not in git) |
+| `tools/emoji` | Noto Emoji pictures for emoji above captions (not in git) |
 | `data` | database, logs, per-project files (not in git) |
 
 ## Rights

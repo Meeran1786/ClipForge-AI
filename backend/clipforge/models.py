@@ -36,8 +36,14 @@ class Project(Base):
     # own | licensed | creator_permission | unverified
     rights_status: Mapped[str] = mapped_column(String(30), default="unverified")
     rights_note: Mapped[str | None] = mapped_column(Text, default=None)
+    # Phase 12: until when the permission or licence holds (YYYY-MM-DD, inclusive), and its conditions
+    rights_expires: Mapped[str | None] = mapped_column(String(10), default=None)
+    rights_restrictions: Mapped[str | None] = mapped_column(Text, default=None)
     # the streamer whose recorded permission this project relies on (Permissions page)
     permission_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    # 11.7: what the source is (the platform's video id, or size, length and a hash of a local file's ends),
+    # so the same video is not made into a second project without the owner saying so
+    fingerprint: Mapped[str | None] = mapped_column(String(80), default=None)
 
     options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     media: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
@@ -79,13 +85,15 @@ class Job(Base):
         ForeignKey("projects.id", ondelete="CASCADE"), default=None, index=True
     )
     kind: Mapped[str] = mapped_column(String(40))
-    # queued | running | done | failed | cancelled
+    # queued | running | paused | done | failed | cancelled
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     error: Mapped[str | None] = mapped_column(Text, default=None)
     params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+    # 11.7: higher runs first (then oldest); a paused job has status "paused"
+    priority: Mapped[int | None] = mapped_column(Integer, default=0)
 
     project: Mapped[Project | None] = relationship(back_populates="jobs")
     stages: Mapped[list[JobStage]] = relationship(
@@ -164,8 +172,32 @@ class Clip(Base):
     overridden: Mapped[bool | None] = mapped_column(default=False)  # approved despite failing a check
     # Story mode: the owner's narration lines (text, recording, time), story cards and stickers
     story: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # Opening title: the owner's own words over the first seconds (text, look, timing, logo); see title_overlay.py
+    title_overlay: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # Phase 12: "Suggest hooks" ideas (hooks, titles, captions, story, edges), editable; nothing applied by itself
+    suggestions: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # 11.4: thumbnail candidates (real frames, ranked), the owner's design and its files, and any upload
+    thumbnail: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # 11.5: the owner's edit layer (new bounds, caption word fixes) over the AI's cut; see clip_edits.py
+    edits: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # Agent Studio (A1): the clip's timeline document and its undo/redo history; see timeline.py
+    timeline: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
 
     project: Mapped[Project] = relationship(back_populates="clips")
+
+
+class ClipRevision(Base):
+    """One saved state of a clip's edits (11.5): the AI's version, each save, and each restore."""
+
+    __tablename__ = "clip_revisions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    clip_id: Mapped[int] = mapped_column(Integer, index=True)  # no foreign key: kept if a re-cut replaces the clip
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    kind: Mapped[str] = mapped_column(String(20))  # ai | edit | restore
+    edits: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    segments: Mapped[list[Any] | None] = mapped_column(JSON, default=None)
+    note: Mapped[str | None] = mapped_column(Text, default=None)
 
 
 class TranscriptSegment(Base):
@@ -248,6 +280,19 @@ class Track(Base):
     added_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class BrandProfile(Base):
+    """A creator brand kit (11.6): caption look, layout, title tone, thumbnail look and a logo watermark."""
+
+    __tablename__ = "brand_profiles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60))
+    data: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)  # brand.Profile, less the name
+    logo: Mapped[str | None] = mapped_column(String(120), default=None)  # a file in data\brand\<id>
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class Setting(Base):
     __tablename__ = "settings"
 
@@ -296,3 +341,37 @@ class Streamer(Base):
 
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class VideoStat(Base):
+    """What YouTube Analytics reported for one of the owner's uploaded Shorts on one day (Phase 12).
+
+    One row per video per day, so later stages can see how a Short grew. `sources` says, for every
+    metric, whether it is `actual` (as YouTube reported it), `estimated` (worked out, and labelled so)
+    or `unavailable` (YouTube gave no figure); a missing figure is never stored as zero.
+    """
+
+    __tablename__ = "video_stats"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # no foreign key: the figures belong to the video on YouTube, and stay if a clip is removed here
+    clip_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    video_id: Mapped[str] = mapped_column(String(32), index=True)
+    day: Mapped[str] = mapped_column(String(10))  # YYYY-MM-DD the figures were fetched
+    fetched_at: Mapped[datetime] = mapped_column(default=utcnow)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    sources: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class ChannelStat(Base):
+    """Channel figures from YouTube (Phase 12): `kind` "day" is one day of the daily series,
+    "totals" a snapshot of channel totals taken on `day`. Sources as in VideoStat."""
+
+    __tablename__ = "channel_stats"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10), default="day")
+    day: Mapped[str] = mapped_column(String(10), index=True)
+    fetched_at: Mapped[datetime] = mapped_column(default=utcnow)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    sources: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)

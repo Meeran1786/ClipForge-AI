@@ -15,9 +15,19 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .api import jobs as jobs_api
+from .api import timeline as timeline_api
+from .api import director as director_api
 from .api import music as music_api
 from .api import outreach as outreach_api
+from .api import analytics as analytics_api
+from .api import hooks as hooks_api
+from .api import learning as learning_api
 from .api import story as story_api
+from .api import title as title_api
+from .api import thumbnails as thumbnails_api
+from .api import scene as scene_api
+from .api import edits as edits_api
+from .api import brand as brand_api
 from .api import projects as projects_api
 from .api import system as system_api
 from .api import youtube as youtube_api
@@ -106,7 +116,17 @@ def create_app(
     app.include_router(projects_api.shorts_router)
     app.include_router(youtube_api.router)
     app.include_router(outreach_api.router)
+    app.include_router(analytics_api.router)
+    app.include_router(hooks_api.router)
+    app.include_router(learning_api.router)
     app.include_router(story_api.router)
+    app.include_router(title_api.router)
+    app.include_router(thumbnails_api.router)
+    app.include_router(brand_api.router)
+    app.include_router(scene_api.router)
+    app.include_router(edits_api.router)
+    app.include_router(timeline_api.router)
+    app.include_router(director_api.router)
     app.include_router(jobs_api.router)
 
     @app.websocket("/api/ws")

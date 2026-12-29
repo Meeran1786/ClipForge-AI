@@ -20,6 +20,7 @@ a test on real output.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design, and an "as built" note per phase | When a phase changes the design |
 | [README.md](README.md) | What the app does today, how to run and set it up | When what the user sees changes |
 | [docs/PHASE11_PLAN.md](docs/PHASE11_PLAN.md) | Phase 11 plan (Creator Studio), milestones 11.1–11.10; approved 2026-11-17 with all proposals; progress per milestone in its section 7 | After every milestone |
+| [docs/AGENT_STUDIO_ARCHITECTURE.md](docs/AGENT_STUDIO_ARCHITECTURE.md) | Agent Studio design and stages A1–A7; D1 and D5 approved 2026-12-23, D4 2026-12-24; progress per stage in its section 10 | After every stage |
 
 At the end of a phase, all five are brought up to date before the phase is
 reported as done. Record what was tested and how, what failed and was fixed,
@@ -47,7 +48,12 @@ and what was not done. Never call a feature done because its screen exists.
 | `backend/clipforge/exports.py` | Export: video, `.txt`, `.json` sidecar and `rights.json` into the export folder |
 | `backend/clipforge/youtube.py` | YouTube: owner's OAuth client, PKCE sign-in, resumable private upload, privacy change, `publish_blocker` |
 | `backend/clipforge/rights.py` | Rights record and the download gate |
-| `frontend/src/` | React + TypeScript + Tailwind dashboard |
+| `backend/clipforge/director.py` | Agent Studio's Director: one AI request per plan, turned into checked operations; the owner applies the plan. A run (`agent_edit` in `pipelines.py`) makes a new Short from one instruction; its clips have no moment, rank from 101, and are kept when the project is cut again |
+| `backend/clipforge/motion_text.py` | Animated texts on a piece (A6): placed by the opening title's code, never a caption |
+| `backend/clipforge/colour.py` | The picture's colour (A7): looks and the one matrix the renderer and the draft preview share |
+| `backend/clipforge/measure.py` | Time and peak memory of a job stage (this process and the FFmpeg it starts) |
+| `backend/clipforge/timeline.py` | Agent Studio timeline: typed operations, checks, undo/redo; rendered through the clip edit layer |
+| `frontend/src/` | React + TypeScript + Tailwind dashboard; Agent Studio is `pages/AgentStudio.tsx` |
 | `data/` | Database, project files, speech models (not in git) |
 | `tools/ffmpeg/` | FFmpeg and ffprobe (not in git) |
 | `tools/fonts/` | Caption fonts, SIL Open Font License (not in git; sources in README) |
@@ -80,10 +86,18 @@ Run from the repository root (`D:\ClipForge-AI`).
   duration settings re-cuts from stored moments; changing the caption style
   re-captions without re-cutting. The AI is asked only by "Pick moments
   again", and for a Short's text: once per final render for clips without text
-  (one request for all of them), and by "Write again".
+  (one request for all of them), and by "Write again". Agent Studio
+  (owner-approved 2026-12-23, decision D1) adds one more: its Director, started
+  by the owner, may ask the AI once per run (and per "plan again") for a list of
+  timeline operations. A run (`agent_edit`, A5) also writes the new Short's text
+  under the final-render rule above, and never approves, exports or uploads it. Code checks every operation (`timeline.py`) and does the
+  edit; agents other than the Director never call the AI.
 - **The moment score is an estimate, never a prediction.** Every part shows
   whether the AI estimated it or code measured it; never word it as
   predicting views or virality, and never change weights without the owner.
+  A new part goes in a new model made from the owner's weights (v2 from v1,
+  v3 from v2: "pace", approved 2026-12-09); the owner chooses the model, and
+  the older models' weights are never rewritten.
 - **Credit lines are written by code, never by the AI.** The creator credit
   and original link, the music credit, part numbers and #Shorts are added
   after the AI answers (`metadata.py`); links from the AI are removed.
@@ -99,7 +113,16 @@ Run from the repository root (`D:\ClipForge-AI`).
   page and says which Short goes up. Tests reach Google only through the
   `fake_google` stand-in; `no_real_google` blocks everything else.
 - **Captions show what was heard.** Never correct, add or drop a word; flag
-  unsure ones.
+  unsure ones. Emoji (owner-approved 2026-12-09, off by default) are pictures
+  drawn above the line by `caption_emoji.py`, chosen by code from a fixed word
+  list, never by the AI and never in place of a word.
+- **A text on a piece is not a caption** (Agent Studio A6, owner-approved 2026-12-24). It is the owner's, or
+  proposed by the Director within its one request and left out when `clickbait_problems` finds a claim, number or
+  name the video doesn't back up. Caption animations change how a line comes in, never its words or times.
+- **Two effects are never closer than 0.5 s** (`timeline.EFFECT_GAP`), so a Short never flashes more than twice a
+  second. Don't lower it.
+- **Colour changes the picture only** (A7): it is applied before captions, texts, titles and logos are drawn. The
+  browser gets its matrix from `colour.for_browser`; never work colours out again in the frontend.
 - **Captions sit at 60% down and inside the centre 740 px** (owner's choice,
   2026-11-17), clear of YouTube's right-hand buttons and the title below 78%.
   These limits live in `captions.py` (`RIGHT_BUTTONS`, `SAFE_WIDTH`,

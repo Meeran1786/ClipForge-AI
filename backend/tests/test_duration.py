@@ -560,3 +560,46 @@ def test_valid_plans_never_cut_a_word_and_respect_the_mode_limit(seed):
     if len(plans) > 1:
         for x, y in zip(plans, plans[1:]):
             assert x.end <= y.start + 1e-6
+
+
+# ---- Watch benchmark fixes (2026-12-08) ------------------------------------------------
+
+
+def line(start: float, text: str, seconds: float | None = None) -> list[Word]:
+    """One line as the speech model wrote it: its last word marked as the end of the line."""
+    words = say(start, text, seconds)
+    last = words[-1]
+    return words[:-1] + [Word(last.s, last.e, last.t, line_end=True)]
+
+
+def test_a_line_end_with_a_short_pause_before_a_capital_ends_the_sentence():
+    words = line(89.38, "Yeah, perfect", 0.58) + line(90.4, "And in the final hours", 1.26)
+    sentences = build_sentences(words)
+    assert [s.text for s in sentences] == ["Yeah, perfect", "And in the final hours"]
+    assert sentences[0].terminal, "the speech model left out the full stop; its line break and the pause stand in"
+    # the same words without the speech model's line break stay one sentence (the pause alone is too short)
+    plain = say(89.38, "Yeah, perfect", 0.58) + say(90.4, "And in the final hours", 1.26)
+    assert len(build_sentences(plain)) == 1
+
+
+def test_a_line_end_does_not_split_a_sentence_that_carries_on():
+    comma = line(10.0, "When you cross that line,", 1.5) + line(12.0, "You win", 0.6)
+    assert len(build_sentences(comma)) == 1, "a comma carries on"
+    lower = line(10.0, "we should have her deliver a cake", 2.0) + line(12.4, "tomorrow morning", 0.6)
+    assert len(build_sentences(lower)) == 1, "no capital: the same sentence"
+    quick = line(10.0, "deliver a cake tomorrow", 1.4) + line(11.45, "So when she shows up", 1.0)
+    assert len(build_sentences(quick)) == 1, "no pause between the lines"
+
+
+def test_a_clip_does_not_end_on_a_line_that_starts_a_new_thought():
+    words = (line(70.0, "You did it.", 1.2) + line(72.0, "Can you tell your mom I want a cake?", 3.0)
+             + line(75.4, "I'll see you in a bit.", 1.4) + line(77.0, "Yeah, perfect", 0.6)
+             + line(78.04, "And in the final hours", 1.26) + line(80.0, "Darius started to make money", 1.8)
+             + line(82.5, "So Tariq came to give the method", 2.5))
+    ctx = Context(words, duration=100.0)
+    sentences = build_sentences(words)
+    k = next(i for i, s in enumerate(sentences) if s.text.startswith("And in"))
+    score, problems = ending_quality(sentences, k, ctx)
+    assert "the last line starts a new thought rather than finishing one" in problems
+    [plan] = plan_moment(ctx, 72.0, 77.6, 74.0, DurationSettings(target=8, mode="smart"))
+    assert plan.valid and plan.end < 78.04, "ends on 'Yeah, perfect', not on the narrator's next line"

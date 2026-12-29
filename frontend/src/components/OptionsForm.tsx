@@ -1,4 +1,5 @@
 import type { CaptionPreset, ContextLevel, DurationMode, Layout, MusicMode, ProjectOptions } from '../api'
+import { BrandPicker } from './BrandKit'
 import { CATEGORY_LABEL } from '../format'
 import { EMPTY_OVERRIDES } from './CaptionStyleForm'
 
@@ -294,6 +295,15 @@ export function OptionsForm({
 
   return (
     <div className="space-y-6">
+      <BrandPicker
+        value={value.brand_profile_id}
+        onChange={(id, b) => onChange({
+          ...value,
+          brand_profile_id: id,
+          ...(b?.fills.layout ? { layout: b.fills.layout } : {}),
+          ...(b?.fills.caption_style ? { caption_style: { ...value.caption_style, ...b.fills.caption_style } } : {}),
+        })}
+      />
       <fieldset>
         <div className="mb-2 flex items-center justify-between">
           <legend className="text-sm font-medium">Moments to look for</legend>
@@ -352,6 +362,7 @@ export function OptionsForm({
             <option value="bold">Bold Emphasis</option>
             <option value="minimal">Minimal Professional</option>
             <option value="gaming">Gaming</option>
+            <option value="reel">Reel (plain, under the picture)</option>
             <option value="off">No captions</option>
           </select>
           <p className="hint">Fine-tune colours, size and position later in the Clip editor.</p>
@@ -416,7 +427,10 @@ export function OptionsForm({
               value={value.layout}
               onChange={(e) => set('layout', e.target.value as Layout)}
             >
-              <option value="auto">Automatic: split screen with a facecam, otherwise follow the speaker</option>
+              <option value="auto">
+                Automatic: whole picture, stacked, for landscape videos; otherwise follow the speaker
+              </option>
+              <option value="stacked">Whole picture, stacked: facecam on top, the full picture below, nothing cut</option>
               <option value="full">Full screen, following the speaker's face</option>
               <option value="split">Split screen: streamer on top, gameplay below</option>
               <option value="facecam_inset">Gameplay with the facecam in a corner</option>
@@ -466,6 +480,24 @@ export function OptionsForm({
                 </span>
               </span>
             </label>
+            <label className="block text-sm">
+              Hashtags every Short must carry
+              <input
+                className="input mt-1"
+                placeholder="e.g. #StreamerName #Sponsor (up to 5)"
+                defaultValue={(value.required_hashtags ?? []).join(' ')}
+                key={(value.required_hashtags ?? []).join(' ')}
+                onBlur={(e) => {
+                  const tags = [...new Set(e.target.value.split(/[\s,]+/).map((t) => t.replace(/^#+/, '')).filter(Boolean))]
+                    .slice(0, 5).map((t) => `#${t}`)
+                  set('required_hashtags', tags)
+                }}
+              />
+              <span className="hint block">
+                For a streamer's or campaign's conditions. They come first and are never dropped; #Shorts is always added.
+                Text already written keeps its tags until you use “Write again”.
+              </span>
+            </label>
           </div>
         </div>
       </fieldset>
@@ -473,7 +505,7 @@ export function OptionsForm({
       <div>
         <div className="mb-1.5 flex items-baseline justify-between">
           <label className="text-sm font-medium" htmlFor="min-score">
-            Minimum viral score
+            Minimum Moment Score
           </label>
           <span className="text-sm tabular-nums text-accent">{value.min_score}</span>
         </div>

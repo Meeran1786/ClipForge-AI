@@ -10,6 +10,15 @@ export function duration(seconds: number | null | undefined): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`
 }
 
+export const CAPTION_ANIMATIONS = [['pop', 'Pop'], ['slide', 'Slide up'], ['fade', 'Fade in'], ['build', 'Word by word, as said'], ['none', 'No animation']] as const
+export const EFFECTS = { punch: 'Punch in', shake: 'Shake', flash: 'White flash' } as const
+export const TEXT_ANIMATIONS = { pop: 'Pop', slide: 'Slide up', fade: 'Fade in', typewriter: 'Letter by letter', words: 'Word by word' } as const
+
+/** Shorts made by Agent Studio from an instruction are numbered from 101, apart from the moments' clips. */
+export function clipName(rank: number | null): string {
+  return rank != null && rank > 100 ? `Studio Short ${rank - 100}` : `Clip ${rank}`
+}
+
 export function fileSize(bytes: number | null | undefined): string {
   if (bytes == null) return '—'
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`
@@ -51,6 +60,16 @@ export const RIGHTS: Record<RightsStatus, { label: string; help: string; tone: T
     label: 'Creator permission',
     help: 'The creator allows clipping: a published clip policy, a clipping programme, or a message from them.',
     tone: 'good',
+  },
+  pending: {
+    label: 'Permission pending',
+    help: 'You asked and are waiting for an answer. Nothing is downloaded or published until they say yes.',
+    tone: 'warn',
+  },
+  not_authorized: {
+    label: 'Not authorised',
+    help: 'The creator refused or withdrew permission. Nothing from this video is downloaded or published.',
+    tone: 'bad',
   },
   unverified: {
     label: 'Not confirmed',
@@ -98,6 +117,10 @@ export const SCORE_LABEL: Record<string, string> = {
   standalone: 'Stands alone',
   audio_quality: 'Sound quality',
   visual_quality: 'Picture quality',
+  payoff: 'Payoff',
+  dialogue: 'Dialogue',
+  activity: 'Activity',
+  pace: 'Pace',
 }
 
 export const SCORE_SOURCE_LABEL: Record<string, string> = {
