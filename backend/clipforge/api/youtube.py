@@ -26,7 +26,7 @@ from .. import youtube as yt
 from ..context import AppContext, get_ctx
 from ..rights import PUBLISHABLE, publish_status, rights_info
 from ..jobs.engine import ACTIVE_JOB
-from ..models import Clip, Job, Project, Setting, iso, utcnow
+from ..models import Clip, Job, Project, Setting, SocialAccount, iso, utcnow
 from ..pipelines import YOUTUBE_DEFAULTS_KEY, youtube_defaults
 from ..schemas import project_to_dict
 from .projects import clip_to_dict
@@ -94,6 +94,10 @@ def set_client(body: ClientFile, ctx: AppContext = Depends(get_ctx)) -> dict:
         yt.save_client(ctx.settings, source)
     except yt.Refused as exc:
         raise HTTPException(422, str(exc)) from exc
+    with ctx.session() as s:  # the other linked channels' tokens belong to the old client too
+        for account in s.scalars(select(SocialAccount).where(SocialAccount.platform == "youtube")).all():
+            account.problem = "The Google Cloud client was replaced. Connect this channel again."
+        s.commit()
     return _status(ctx)
 
 

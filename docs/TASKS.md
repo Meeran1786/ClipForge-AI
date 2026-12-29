@@ -502,3 +502,11 @@ under 30 setting combinations checked against real word timings.
 - [x] **A6 — moving zooms, effects, animated text**, and five ways for captions to come in.
 - [x] **A7 — colour** for the whole clip or one piece.
 - [ ] **Wide and square output:** wait for the owner's decision (D3).
+
+## Linked accounts (requested 2026-12-29)
+
+- [~] **Any number of accounts**: YouTube channels, Instagram, LinkedIn profiles. Built and tested with stand-ins;
+      not yet tried with real accounts.
+- [~] **One Short to several accounts**, now, at a chosen time or at the next free posting time. Same state.
+- [ ] **Automatic schedule for every account**: only the main YouTube channel has it.
+- [ ] **TikTok, Facebook Pages, LinkedIn company pages.**

@@ -47,6 +47,8 @@ and what was not done. Never call a feature done because its screen exists.
 | `backend/clipforge/metadata.py` | Titles, descriptions, hashtags, pinned comment; credit lines by code |
 | `backend/clipforge/exports.py` | Export: video, `.txt`, `.json` sidecar and `rights.json` into the export folder |
 | `backend/clipforge/youtube.py` | YouTube: owner's OAuth client, PKCE sign-in, resumable private upload, privacy change, `publish_blocker` |
+| `backend/clipforge/accounts.py` | Linked accounts, any number per platform: sign-in, app keys, tokens in `data/accounts` |
+| `backend/clipforge/posting.py` | Posts to linked accounts: limits, sending in saved steps, the posting thread |
 | `backend/clipforge/rights.py` | Rights record and the download gate |
 | `backend/clipforge/director.py` | Agent Studio's Director: one AI request per plan, turned into checked operations; the owner applies the plan. A run (`agent_edit` in `pipelines.py`) makes a new Short from one instruction; its clips have no moment, rank from 101, and are kept when the project is cut again |
 | `backend/clipforge/motion_text.py` | Animated texts on a piece (A6): placed by the opening title's code, never a caption |
@@ -105,7 +107,12 @@ Run from the repository root (`D:\ClipForge-AI`).
   unless the owner exports anyway.
 - **YouTube Shorts rules live only in `youtube.shorts_checklist()`**; never
   re-implement a rule in the frontend or another endpoint.
-- **Phase 11 is YouTube Shorts only**: no Reels, TikTok or multi-platform export.
+- **Phase 11 is YouTube Shorts only**: no Reels, TikTok or multi-platform export. Linked accounts (asked for by
+  the owner on 2026-12-29) are the exception: finished Shorts also go to more YouTube channels, Instagram and LinkedIn.
+- **A post to a linked account needs the owner's confirmation** (`confirm: true`, the exact title, the accounts, text
+  and time). `posting.blocker` checks rights and the checklist when it is made and again before sending. The step that
+  makes a post public is never repeated when its outcome is unknown. Never link an account or post from a session.
+  Tests reach Instagram and LinkedIn only through a stand-in for `accounts.make_http`.
 - **YouTube: private uploads only; public only with the owner's confirmation**
   (`confirm: true` plus the exact title). `publish_blocker` refuses unconfirmed
   rights in the API and again in the upload stage. Never sign in, upload or

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type ExportResult, type PublishChecklist, type ShortRow } from '../api'
+import { PostPanel } from '../components/PostPanel'
 import { QualityList, ScoreBadge } from '../components/Quality'
 import { clipName, CATEGORY_LABEL, RIGHTS } from '../format'
 import { Badge, Empty, ErrorNote, PageHeader, Section, Spinner } from '../ui'
@@ -419,6 +420,8 @@ function ShortCard({ row, onExported }: { row: ShortRow; onExported: (r: ExportR
           <TextEditor row={row} />
 
           <YouTubePanel row={row} />
+
+          <PostPanel row={row} />
 
           <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
             {row.review !== 'approved' && (

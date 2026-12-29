@@ -8,6 +8,7 @@ type LiveEvent =
   | { type: 'project'; id: number }
   | { type: 'outreach' }
   | { type: 'schedule' }
+  | { type: 'posts' }
 
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 
@@ -72,6 +73,9 @@ export function useLiveUpdates(): boolean {
         } else if (event.type === 'schedule') {
           void qc.invalidateQueries({ queryKey: ['schedule'] })
           void qc.invalidateQueries({ queryKey: ['shorts'] })
+        } else if (event.type === 'posts') {
+          void qc.invalidateQueries({ queryKey: ['posts'] })
+          void qc.invalidateQueries({ queryKey: ['accounts'] })
         } else if (event.type === 'outreach') {
           void qc.invalidateQueries({ queryKey: ['outreach'] })
           void qc.invalidateQueries({ queryKey: ['streamers'] })

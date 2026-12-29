@@ -646,6 +646,57 @@ export interface ScheduleStatus {
   max_per_day: number
 }
 
+export interface SocialPlatform {
+  id: 'youtube' | 'instagram' | 'linkedin'
+  name: string
+  redirect_uri: string
+  ready: boolean
+}
+
+export interface LinkedAccount {
+  id: number
+  platform: SocialPlatform['id']
+  platform_name: string
+  name: string
+  url: string | null
+  connected_at: string
+  expires_at: string | null
+  problem: string | null
+}
+
+export interface AccountsOverview {
+  main_channel: { id: string; title: string; url: string } | null
+  accounts: LinkedAccount[]
+  platforms: SocialPlatform[]
+}
+
+export interface SocialPost {
+  id: number
+  clip_id: number | null
+  project_id: number
+  account_id: number
+  platform: SocialPlatform['id']
+  platform_name: string
+  account_name: string
+  state: 'scheduled' | 'sending' | 'set' | 'posted' | 'failed' | 'missed' | 'cancelled'
+  due_at: string
+  at_once: boolean
+  title: string
+  url: string | null
+  note: string | null
+  posted_at: string | null
+}
+
+export interface NewPosts {
+  account_ids: number[]
+  when: 'now' | 'slot' | 'at'
+  at: string | null
+  text: string
+  title: string
+  confirm: boolean
+  override: boolean
+}
+
 export interface PublishChecklist {
   items: { name: string; label: string; status: QcStatus; detail: string; overridable: boolean }[]
   passed: boolean
@@ -1325,6 +1376,18 @@ export const api = {
     post<Project>(`/api/projects/${projectId}/upload`, { clip_ids: clipIds, override }),
   publishShort: (projectId: number, clipId: number, privacy: 'public' | 'unlisted' | 'private', title: string) =>
     post<Clip>(`/api/projects/${projectId}/clips/${clipId}/publish`, { privacy, title, confirm: true }),
+  accounts: () => request<AccountsOverview>('/api/accounts'),
+  saveAccountKeys: (platform: 'instagram' | 'linkedin', client_id: string, client_secret: string) =>
+    request<AccountsOverview>(`/api/accounts/keys/${platform}`, { method: 'PUT', body: JSON.stringify({ client_id, client_secret }) }),
+  connectAccount: (platform: SocialPlatform['id']) => post<{ url: string }>(`/api/accounts/connect/${platform}`),
+  unlinkAccount: (id: number) => request<AccountsOverview>(`/api/accounts/${id}`, { method: 'DELETE' }),
+  posts: () => request<SocialPost[]>('/api/posts'),
+  postText: (projectId: number, clipId: number) =>
+    request<{ text: string; title: string }>(`/api/projects/${projectId}/clips/${clipId}/post-text`),
+  makePosts: (projectId: number, clipId: number, body: NewPosts) =>
+    post<SocialPost[]>(`/api/projects/${projectId}/clips/${clipId}/posts`, body),
+  retryPost: (id: number) => post<SocialPost>(`/api/posts/${id}/retry`),
+  cancelPost: (id: number) => request<SocialPost>(`/api/posts/${id}`, { method: 'DELETE' }),
   schedule: () => request<ScheduleStatus>('/api/schedule'),
   title: (projectId: number, clipId: number) => request<TitleState>(`/api/projects/${projectId}/clips/${clipId}/title`),
   saveTitle: (projectId: number, clipId: number, t: TitleSpec) =>

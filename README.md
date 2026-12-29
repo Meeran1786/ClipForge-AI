@@ -330,6 +330,27 @@ part of the gameplay itself, so choose the position there.
   channel, and a streamer's permission does not exempt clips "with little or no
   narrative". Add original commentary or editing.
 
+## Linked accounts (Accounts page)
+
+Link any number of YouTube channels, Instagram accounts and LinkedIn profiles,
+then use "Post to accounts…" under a finished Short: choose the accounts, the
+text and a time (now, a chosen time, or each account's next free posting time)
+and confirm. There is no service in between, so no limit on accounts; the
+platforms' own daily limits still apply.
+
+- **YouTube:** the same Google Cloud client as the main channel (Settings).
+  The video is uploaded straight away as private, and YouTube makes it public
+  at its time. The automatic schedule still serves the main channel only.
+- **Instagram:** needs your own Meta app, and business or creator accounts
+  connected to a Facebook Page. One sign-in links every account you tick.
+- **LinkedIn:** needs your own LinkedIn app with "Share on LinkedIn" and "Sign
+  In with LinkedIn using OpenID Connect". Personal profiles; sign in again
+  every 60 days.
+- Instagram and LinkedIn posts are sent by ClipForge itself, so this computer
+  has to be on with ClipForge running at that time. A post more than two hours
+  late is marked missed and waits for you.
+- App keys and tokens stay in `data/accounts`, which is not in git.
+
 ## Permissions page (asking streamers)
 
 Paste a streamer's YouTube, Twitch or Kick channel link. ClipForge reads their

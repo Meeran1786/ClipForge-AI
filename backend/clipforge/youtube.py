@@ -102,7 +102,8 @@ def client_file(settings) -> Path:
 
 
 def token_file(settings) -> Path:
-    return settings.youtube_dir / "token.json"
+    """The main channel's token, or another linked channel's (see accounts.ChannelSettings)."""
+    return getattr(settings, "youtube_token", None) or settings.youtube_dir / "token.json"
 
 
 def save_client(settings, source: Path) -> ClientInfo:
@@ -130,7 +131,7 @@ def load_token(settings) -> dict[str, Any] | None:
 
 
 def save_token(settings, token: dict[str, Any]) -> None:
-    settings.youtube_dir.mkdir(parents=True, exist_ok=True)
+    token_file(settings).parent.mkdir(parents=True, exist_ok=True)
     _write_private(token_file(settings), json.dumps(token, indent=2))
 
 
@@ -140,10 +141,11 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def auth_url(client: ClientInfo, redirect_uri: str, state: str, challenge: str) -> str:
+def auth_url(client: ClientInfo, redirect_uri: str, state: str, challenge: str,
+             prompt: str = "consent") -> str:
     query = {
         "client_id": client.client_id, "redirect_uri": redirect_uri, "response_type": "code",
-        "scope": " ".join(SCOPES), "state": state, "access_type": "offline", "prompt": "consent",
+        "scope": " ".join(SCOPES), "state": state, "access_type": "offline", "prompt": prompt,
         "code_challenge": challenge, "code_challenge_method": "S256", "include_granted_scopes": "true",
     }
     return AUTH_URL + "?" + urllib.parse.urlencode(query)

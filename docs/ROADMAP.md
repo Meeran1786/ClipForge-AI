@@ -730,9 +730,24 @@ Plan, gates and results: [PHASE12_PLAN.md](PHASE12_PLAN.md) (sections 8 and 9).
   benchmark with the AI (payoff and dialogue). First-3-second retention was
   built afterwards (TASKS.md).
 
+## Linked accounts — built 2026-12-29, not yet tried with real accounts
+
+- Any number of YouTube channels, Instagram accounts and LinkedIn profiles, and
+  one Short posted to several of them now or at a set time.
+- Tested: 21 new tests against stand-ins for the platforms, the full suite, and
+  a browser check with made-up accounts at desktop and phone width.
+- Full suite on a Linux cloud machine: 821 passed, 4 failed, 1 skipped. The 4
+  (three caption-font tests and `test_a_prepared_video_is_analysed`) failed
+  there before this work too.
+- Failed and fixed: a post that went out after a retry still showed "Trying again".
+- Not done: a real sign-in and post on each platform (needs the owner's Meta and
+  LinkedIn apps); the automatic schedule for accounts other than the main
+  channel; TikTok (it keeps posts from unaudited apps private, and does not
+  approve apps for personal use); Facebook Pages; LinkedIn company pages.
+
 ## Later
 
-Multiple channels, thumbnail and title A/B testing, AI frame events (would need the
+Thumbnail and title A/B testing, AI frame events (would need the
 owner's decision, since framing never calls the AI).
 
 ## Dependencies (all on D:)

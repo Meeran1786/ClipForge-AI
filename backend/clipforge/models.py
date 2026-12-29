@@ -186,6 +186,52 @@ class Clip(Base):
     project: Mapped[Project] = relationship(back_populates="clips")
 
 
+class SocialAccount(Base):
+    """An account the owner linked for posting, beside the main YouTube channel. Any number per platform.
+    Its token is a file in the data folder (accounts.token_file), never in the database."""
+
+    __tablename__ = "social_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    platform: Mapped[str] = mapped_column(String(20))  # youtube | instagram | linkedin
+    external_id: Mapped[str] = mapped_column(String(120))  # the platform's own id for it
+    name: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str | None] = mapped_column(Text, default=None)
+    expires_at: Mapped[datetime | None] = mapped_column(default=None)  # when the sign-in runs out, if it does
+    problem: Mapped[str | None] = mapped_column(Text, default=None)  # why it has to be connected again
+    connected_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class SocialPost(Base):
+    """One Short going to one linked account; see posting.py."""
+
+    __tablename__ = "social_posts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # no foreign keys: the record of what was posted outlives a re-cut clip or an unlinked account
+    clip_id: Mapped[int] = mapped_column(Integer, index=True)
+    project_id: Mapped[int] = mapped_column(Integer, index=True)
+    account_id: Mapped[int] = mapped_column(Integer, index=True)
+    platform: Mapped[str] = mapped_column(String(20))
+    account_name: Mapped[str] = mapped_column(String(200))
+    # scheduled | sending | set | posted | failed | missed | cancelled   ("set": YouTube holds it until its time)
+    state: Mapped[str] = mapped_column(String(20), default="scheduled", index=True)
+    due_at: Mapped[datetime] = mapped_column()
+    at_once: Mapped[bool | None] = mapped_column(default=False)  # "post now", not a time in the future
+    title: Mapped[str] = mapped_column(Text, default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+    render: Mapped[str | None] = mapped_column(String(60), default=None)  # which final render the owner agreed to
+    override: Mapped[bool | None] = mapped_column(default=False)
+    progress: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)  # how far the sending got
+    attempts: Mapped[int | None] = mapped_column(Integer, default=0)
+    try_after: Mapped[datetime | None] = mapped_column(default=None)
+    external_id: Mapped[str | None] = mapped_column(String(200), default=None)
+    url: Mapped[str | None] = mapped_column(Text, default=None)
+    note: Mapped[str | None] = mapped_column(Text, default=None)  # an error, or something the owner should know
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    posted_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
 class ClipRevision(Base):
     """One saved state of a clip's edits (11.5): the AI's version, each save, and each restore."""
 

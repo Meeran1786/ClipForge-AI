@@ -4,6 +4,7 @@ import { NavLink, Route, Routes } from 'react-router-dom'
 import { api } from './api'
 import { useLiveUpdates } from './live'
 import AgentStudio from './pages/AgentStudio'
+import Accounts from './pages/Accounts'
 import Analysis from './pages/Analysis'
 import ClipEditor, { ClipWorkspace } from './pages/ClipEditor'
 import Dashboard from './pages/Dashboard'
@@ -43,6 +44,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
   ] },
   { group: 'Publish', items: [
     { to: '/shorts', label: 'YouTube publishing', icon: icon('M6.5 3.5h7a1 1 0 011 1v11a1 1 0 01-1 1h-7a1 1 0 01-1-1v-11a1 1 0 011-1zM8.8 8v4l3.2-2z') },
+    { to: '/accounts', label: 'Accounts', icon: icon('M7.5 9a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM3 16c0-2.8 2-4.5 4.5-4.5S12 13.2 12 16M15 7v5M12.5 9.5h5') },
     { to: '/performance', label: 'Performance', icon: icon('M4 16V9M8.5 16V5M13 16v-5M16.5 16V7M3 16.5h14') },
   ] },
   { group: 'Account', items: [
@@ -126,6 +128,7 @@ export default function App() {
             <Route path="/music" element={<MusicPage />} />
             <Route path="/brand" element={<BrandPage />} />
             <Route path="/shorts" element={<Shorts />} />
+            <Route path="/accounts" element={<Accounts />} />
             <Route path="/performance" element={<Performance />} />
             <Route path="/permissions" element={<Permissions />} />
             <Route path="/settings" element={<Settings />} />

@@ -27,6 +27,7 @@ from .api import title as title_api
 from .api import thumbnails as thumbnails_api
 from .api import scene as scene_api
 from .api import edits as edits_api
+from .api import accounts as accounts_api
 from .api import brand as brand_api
 from .api import projects as projects_api
 from .api import system as system_api
@@ -38,6 +39,7 @@ from .events import EventBus
 from .jobs.engine import JobWorker, Pipeline
 from .outreach import OutreachWorker
 from .pipelines import PIPELINES
+from .posting import PostingWorker
 
 log = logging.getLogger("clipforge")
 
@@ -82,18 +84,22 @@ def create_app(
     bus = EventBus()
     worker = JobWorker(settings, session, bus, pipelines or PIPELINES)
     outreach = OutreachWorker(settings, session, bus, settings.outreach_interval_seconds, job_worker=worker)
-    ctx = AppContext(settings=settings, engine=engine, session=session, bus=bus, worker=worker, outreach=outreach)
+    posting = PostingWorker(settings, session, bus, settings.posting_interval_seconds)
+    ctx = AppContext(settings=settings, engine=engine, session=session, bus=bus, worker=worker, outreach=outreach,
+                     posting=posting)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         worker.start()
         outreach.start()
+        posting.start()
         log.info("ClipForge AI %s started; data in %s", __version__, settings.data_dir)
         try:
             yield
         finally:
             await asyncio.to_thread(worker.stop)
             await asyncio.to_thread(outreach.stop)
+            await asyncio.to_thread(posting.stop)
             engine.dispose()
             log.info("ClipForge AI stopped")
 
@@ -115,6 +121,7 @@ def create_app(
     app.include_router(projects_api.router)
     app.include_router(projects_api.shorts_router)
     app.include_router(youtube_api.router)
+    app.include_router(accounts_api.router)
     app.include_router(outreach_api.router)
     app.include_router(analytics_api.router)
     app.include_router(hooks_api.router)
