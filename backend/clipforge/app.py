@@ -29,6 +29,7 @@ from .api import scene as scene_api
 from .api import edits as edits_api
 from .api import accounts as accounts_api
 from .api import brand as brand_api
+from .api import cleanup as cleanup_api
 from .api import projects as projects_api
 from .api import system as system_api
 from .api import youtube as youtube_api
@@ -122,6 +123,7 @@ def create_app(
     app.include_router(projects_api.shorts_router)
     app.include_router(youtube_api.router)
     app.include_router(accounts_api.router)
+    app.include_router(cleanup_api.router)
     app.include_router(outreach_api.router)
     app.include_router(analytics_api.router)
     app.include_router(hooks_api.router)

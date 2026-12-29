@@ -19,7 +19,7 @@ No AI is called. The face model runs on this computer.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -96,6 +96,9 @@ class Box:
     w: float
     h: float
 
+    def scaled(self, k: float) -> "Box":
+        return Box(self.x * k, self.y * k, self.w * k, self.h * k)
+
     @property
     def cx(self) -> float:
         return self.x + self.w / 2
@@ -169,6 +172,9 @@ class Sample:
     # per face: how much its mouth moved since the previous sample, beyond the rest of the face (0..1);
     # None when not measured (a scan from before this was added, or the first sample of a stretch)
     mouth: list[float | None] | None = None
+
+    def scaled(self, k: float) -> "Sample":
+        return Sample(self.t, [f.scaled(k) for f in self.faces], self.mouth)
 
 
 def samples_to_json(samples: list[Sample]) -> list[list[Any]]:
@@ -704,6 +710,13 @@ class FramePlan:
     manual_spans: list[list[float]] = field(default_factory=list)
     effects: list[list[Any]] = field(default_factory=list)  # A6: [t, "punch" | "shake" | "flash"]
     colours: list[list[float]] = field(default_factory=list)  # A7: [t0, t1, brightness, contrast, saturation, warmth]
+
+    def resized(self, W: int, H: int) -> "FramePlan":
+        """The same framing for the same picture at another size. Everything not in source pixels is a share or a time."""
+        k = W / self.src_w
+        return replace(self, src_w=W, src_h=H, bars=(self.bars[0] * k, self.bars[1] * k),
+                       path={**self.path, "x": [v * k for v in self.path["x"]], "y": [v * k for v in self.path["y"]]},
+                       facecam=self.facecam.scaled(k) if self.facecam else None)
 
     def _own(self, t: float) -> tuple[float, float, float] | None:
         """The camera of the piece playing at t, if it has one of its own."""

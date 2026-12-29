@@ -34,7 +34,7 @@ DB_WRITE_INTERVAL = 1.0
 ACTIVE_JOB = ("queued", "running", "paused")
 # Jobs that read or write video: not started while the data drive is nearly full.
 HEAVY_KINDS = {"ingest_local", "ingest_url", "analyze", "detect", "cut", "caption", "remix", "reframe", "final",
-               "agent_edit"}
+               "agent_edit", "original_again"}
 MIN_FREE_GB = 3.0
 PRIORITY_RANGE = (-10, 10)
 

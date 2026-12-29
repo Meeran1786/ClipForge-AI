@@ -20,7 +20,7 @@ from ..exports import export_clip, export_folder
 from ..metadata import clean_hashtags
 from ..moments import parts_for
 from ..pipelines import default_link_title, plan_project_music, reselect, reset_analysis, score_model, track_info
-from .. import outreach
+from .. import cleanup, outreach
 from ..rights import download_blocker, write_rights_file
 from ..captions import CaptionStyle
 from ..schemas import (
@@ -254,6 +254,7 @@ def attach_file(project_id: int, body: AttachFile, ctx: AppContext = Depends(get
         project.thumbnail = None
         project.proxy_path = None
         project.audio_path = None
+        project.original = None
         project.status, project.status_detail = "processing", None
         s.commit()
         data = project_to_dict(project)
@@ -494,6 +495,7 @@ def clip_to_dict(c: Clip) -> dict:
         "exported": c.exported,
         "youtube": {k: v for k, v in (c.youtube or {}).items() if k != "session"} or None,
         "export_blocker": export_blocker(c) if c.final else None,
+        "cleanup": cleanup.short_view(c),
         "status": c.status,
         "review": c.review or "pending",
         "overridden": bool(c.overridden),
@@ -572,7 +574,7 @@ def export(project_id: int, body: ExportRequest, ctx: AppContext = Depends(get_c
             if len(chosen) != len(set(body.clip_ids)):
                 raise HTTPException(404, "Clip not found")
         else:
-            chosen = [c for c in clips if c.review == "approved" and c.final]
+            chosen = [c for c in clips if c.review == "approved" and c.final and not cleanup.short_removed(c)]
         if not chosen:
             raise HTTPException(409, "Nothing to export: approve clips and render them as final Shorts first.")
         folder = None
@@ -650,6 +652,8 @@ def render_final(project_id: int, body: FinalRender, ctx: AppContext = Depends(g
             raise HTTPException(404, "Project not found")
         if _busy(s, project_id):
             raise HTTPException(409, "This project is still processing. Wait for it to finish first.")
+        if (why := cleanup.original_needed(project)) is not None:
+            raise HTTPException(409, why)
         clips = s.scalars(select(Clip).where(Clip.project_id == project_id)).all()
         if body.clip_ids:
             chosen = [c for c in clips if c.id in set(body.clip_ids)]
@@ -659,7 +663,8 @@ def render_final(project_id: int, body: FinalRender, ctx: AppContext = Depends(g
             if not_ok:
                 raise HTTPException(409, "Only approved clips are rendered as final Shorts. Approve the clip first.")
         else:
-            chosen = [c for c in clips if c.review == "approved"]
+            # a posted Short whose file was deleted is made again only when it is named
+            chosen = [c for c in clips if c.review == "approved" and not cleanup.short_removed(c)]
             if not chosen:
                 raise HTTPException(409, "No clip is approved yet. Approve the clips you want, then render them.")
         project.status, project.status_detail = "processing", None

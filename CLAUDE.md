@@ -49,6 +49,7 @@ and what was not done. Never call a feature done because its screen exists.
 | `backend/clipforge/youtube.py` | YouTube: owner's OAuth client, PKCE sign-in, resumable private upload, privacy change, `publish_blocker` |
 | `backend/clipforge/accounts.py` | Linked accounts, any number per platform: sign-in, app keys, tokens in `data/accounts` |
 | `backend/clipforge/posting.py` | Posts to linked accounts: limits, sending in saved steps, the posting thread |
+| `backend/clipforge/cleanup.py` | Deleting original videos and posted Shorts' files, by hand or 24 hours later |
 | `backend/clipforge/rights.py` | Rights record and the download gate |
 | `backend/clipforge/director.py` | Agent Studio's Director: one AI request per plan, turned into checked operations; the owner applies the plan. A run (`agent_edit` in `pipelines.py`) makes a new Short from one instruction; its clips have no moment, rank from 101, and are kept when the project is cut again |
 | `backend/clipforge/motion_text.py` | Animated texts on a piece (A6): placed by the opening title's code, never a caption |
@@ -119,6 +120,10 @@ Run from the repository root (`D:\ClipForge-AI`).
   publish on the owner's behalf from a session: the owner signs in on Google's
   page and says which Short goes up. Tests reach Google only through the
   `fake_google` stand-in; `no_real_google` blocks everything else.
+- **Automatic deletion is off until the owner turns it on, and only ever touches ClipForge's own files**
+  (`cleanup.py`, asked for by the owner 2026-12-29): never a video from the owner's disk or an exported copy. A Short's
+  file stays while a post of it is waiting, failed or missed, and until YouTube itself says the video is public. A
+  finished Short is never rendered from the 360p copy because its original was deleted (`original_needed`).
 - **Captions show what was heard.** Never correct, add or drop a word; flag
   unsure ones. Emoji (owner-approved 2026-12-09, off by default) are pictures
   drawn above the line by `caption_emoji.py`, chosen by code from a fixed word

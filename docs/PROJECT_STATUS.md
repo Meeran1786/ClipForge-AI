@@ -3,6 +3,13 @@
 Updated 2026-12-29: linked accounts built. 2026-12-23: Agent Studio stages A1 to A7 built; Phase 11 (Creator Studio) finished 2026-12-09. Detail for each phase is in
 [ROADMAP.md](ROADMAP.md); feature items are in [TASKS.md](TASKS.md).
 
+## 2026-12-29: Freeing disk space
+
+The owner asked to delete original videos, and Shorts 24 hours after they were
+posted, with a prompt to download first. Both work by hand and automatically;
+automatic is off until turned on in Settings. **Open for the owner:** turn it on.
+Details: ROADMAP.md, "Freeing disk space".
+
 ## 2026-12-29: Linked accounts
 
 The owner asked to post to many accounts without Buffer's limit of three. The

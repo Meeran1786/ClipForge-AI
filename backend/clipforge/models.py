@@ -44,6 +44,8 @@ class Project(Base):
     # 11.7: what the source is (the platform's video id, or size, length and a hash of a local file's ends),
     # so the same video is not made into a second project without the owner saying so
     fingerprint: Mapped[str | None] = mapped_column(String(80), default=None)
+    # cleanup.py: when the downloaded original is to be deleted ("since"), or that it was ("removed_at", "bytes")
+    original: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
 
     options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     media: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
@@ -182,6 +184,8 @@ class Clip(Base):
     edits: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
     # Agent Studio (A1): the clip's timeline document and its undo/redo history; see timeline.py
     timeline: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # cleanup.py: the same for the finished file of a posted Short, and which render it is about
+    cleanup: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
 
     project: Mapped[Project] = relationship(back_populates="clips")
 

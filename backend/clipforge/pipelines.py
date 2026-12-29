@@ -46,6 +46,7 @@ from . import timeline as timeline_mod
 from . import director as director_mod
 from .measure import Measured
 from . import analytics
+from .cleanup import original_needed
 from . import hooks as hooks_mod
 from . import learning as learning_mod
 from . import metadata as md
@@ -249,6 +250,34 @@ def _download(ctx: StageContext) -> dict:
         s.commit()
     ctx.publish_project()
     return {"path": str(path), "bytes": path.stat().st_size}
+
+
+def _download_again(ctx: StageContext) -> dict:
+    """Fetch an original that was deleted to save space, and make sure it is still the same video."""
+    with ctx.session() as s:
+        before = dict(s.get(Project, ctx.project_id).media or {})
+    result = _download(ctx)
+    path = Path(result["path"])
+    info = probe_media(ctx.settings, path)
+    if abs((info.get("duration") or 0) - (before.get("duration") or 0)) > 2.0:
+        path.unlink(missing_ok=True)  # every cut and caption is timed on the old one
+        raise IngestRefused("The video at this link is no longer the same length, so it does not fit this project's "
+                            "clips. Make a new project from it instead.", "changed", hint=False)
+    with ctx.session() as s:
+        project = s.get(Project, ctx.project_id)
+        project.media, project.original = info, None
+        s.commit()
+    ctx.publish_project()
+    return result
+
+
+def _original_again_finished(s: Session, job: Job) -> None:
+    """However it ends, the project is as usable as before."""
+    project = s.get(Project, job.project_id) if job.project_id else None
+    if project is not None:
+        project.status = "ready"
+        project.status_detail = (f"The original was not downloaded again: {job.error}" if job.status == "failed"
+                                 else None)
 
 
 def _probe(ctx: StageContext) -> dict:
@@ -1120,9 +1149,14 @@ def _clip_plan(settings, project_id: int, framing: dict | None, W: int, H: int) 
     """The stored framing of a clip, or a plain centre frame when it has none yet."""
     if framing and framing.get("plan"):
         plan = FramePlan.from_dict(framing["plan"])
-        if (plan.src_w, plan.src_h) == (W, H):
+        scale = W / plan.src_w
+        # planned on the original and rendered from the preview copy after the original was deleted, or the
+        # other way round: the same picture at another size
+        if abs(plan.src_h * scale - H) <= max(2.0, 0.01 * H):
             path = _framing_dir(settings, project_id) / str(framing.get("faces_file") or "")
             samples = samples_from_json(json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else []
+            if (plan.src_w, plan.src_h) != (W, H):
+                plan, samples = plan.resized(W, H), [x.scaled(scale) for x in samples]
             return plan, samples
     return FramePlan("full", W, H, {"t": [0.0], "x": [W / 2], "y": [H / 2], "cuts": []}, zoom=False), []
 
@@ -1942,11 +1976,14 @@ def _final(ctx: StageContext) -> dict:
                  for i, r in all_rows.items()}
         clips = [c for c in _clip_rows(s, ctx.project_id)
                  if (c["id"] in wanted if wanted else c["review"] == "approved")]
+        needed = original_needed(project)
         words = _words(s, ctx.project_id)
         missed = ((project.analysis or {}).get("transcript") or {}).get("unworded") or []
         tracks = {t.id: t for t in load_track_infos(s)}
     if not clips:
         raise MediaError("No clips to render: approve at least one clip first.")
+    if needed:  # checked in the API too; never a finished Short made from the 360p copy
+        raise IngestRefused(needed, "original", hint=False)
     src = _render_source(ctx)
     out_dir = ctx.settings.project_dir(ctx.project_id) / "final"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2258,6 +2295,11 @@ PIPELINES: dict[str, Pipeline] = {
         on_finish=_ingest_finished,
         on_retry=_ingest_retried,
     ),
+    # an original deleted to save space (cleanup.py), fetched again; nothing is analysed or cut again
+    "original_again": Pipeline(stages=[StageDef("metadata", "Look up the video", _metadata, max_attempts=3),
+                                       StageDef("download", "Download the original again", _download_again,
+                                                max_attempts=3)],
+                               on_finish=_original_again_finished, on_retry=_ingest_retried),
     # the owner's own YouTube Analytics figures, fetched only when the owner asks (Phase 12)
     "analytics": Pipeline(stages=[StageDef("analytics_videos", "Read figures for uploaded Shorts",
                                            analytics.stage_videos, max_attempts=2),

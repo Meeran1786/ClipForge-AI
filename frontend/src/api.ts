@@ -646,6 +646,25 @@ export interface ScheduleStatus {
   max_per_day: number
 }
 
+/** An original video ClipForge downloaded, and whether it was or will be deleted to save space. */
+export interface OriginalVideo {
+  project_id: number
+  title: string
+  bytes: number
+  exists: boolean
+  removed_at: string | null
+  freed: number | null
+  remove_at: string | null
+  blocker: string | null
+}
+
+export interface CleanupStatus {
+  settings: { originals: boolean; shorts: boolean }
+  hours: number
+  originals: OriginalVideo[]
+  shorts: { clip_id: number; project_id: number; title: string | null; remove_at: string }[]
+}
+
 export interface SocialPlatform {
   id: 'youtube' | 'instagram' | 'linkedin'
   name: string
@@ -902,6 +921,7 @@ export interface Clip {
   exported: ClipExport | null
   youtube: ClipYouTube | null
   export_blocker: string | null
+  cleanup?: { remove_at: string | null; removed_at: string | null } | null
   status: 'cut' | 'rendered' | 'exported'
   review: 'pending' | 'approved' | 'rejected'
   overridden: boolean
@@ -1322,6 +1342,14 @@ export const api = {
   projects: () => request<Project[]>('/api/projects'),
   project: (id: number) => request<Project>(`/api/projects/${id}`),
   createProject: (p: NewProject) => post<Project>('/api/projects', p),
+  cleanup: () => request<CleanupStatus>('/api/settings/cleanup'),
+  saveCleanup: (v: Partial<CleanupStatus['settings']>) =>
+    request<CleanupStatus>('/api/settings/cleanup', { method: 'PUT', body: JSON.stringify(v) }),
+  original: (id: number) => request<OriginalVideo>(`/api/projects/${id}/original`),
+  deleteOriginal: (id: number) => request<OriginalVideo>(`/api/projects/${id}/original`, { method: 'DELETE' }),
+  originalAgain: (id: number) => post<Project>(`/api/projects/${id}/original`),
+  deleteShortFile: (projectId: number, clipId: number) =>
+    request<Clip>(`/api/projects/${projectId}/clips/${clipId}/final`, { method: 'DELETE' }),
   deleteProject: (id: number) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
   updateRights: (id: number, r: RightsRecord) =>
     request<Project>(`/api/projects/${id}/rights`, { method: 'PATCH', body: JSON.stringify(r) }),

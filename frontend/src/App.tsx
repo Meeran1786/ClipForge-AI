@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
 import { api } from './api'
+import { DeletionNotice } from './components/Storage'
 import { useLiveUpdates } from './live'
 import AgentStudio from './pages/AgentStudio'
 import Accounts from './pages/Accounts'
@@ -114,6 +115,7 @@ export default function App() {
           <span className="text-[15px] font-semibold tracking-tight">ClipForge AI</span>
         </div>
         <div className="mx-auto max-w-6xl px-4 py-6 md:px-8 md:py-8">
+          <DeletionNotice />
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/new" element={<NewProject />} />
