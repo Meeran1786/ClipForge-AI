@@ -353,6 +353,9 @@ platforms' own daily limits still apply.
   has to be on with ClipForge running at that time. A post more than two hours
   late is marked missed and waits for you.
 - App keys and tokens stay in `data/accounts`, which is not in git.
+- LinkedIn and Meta ask for a privacy policy address when you create the app: use
+  <https://github.com/Meeran1786/ClipForge-AI/blob/main/PRIVACY.md> ([PRIVACY.md](PRIVACY.md)).
+  Update that page when what ClipForge stores or sends changes.
 
 ## Freeing disk space (Settings, Storage)
 
