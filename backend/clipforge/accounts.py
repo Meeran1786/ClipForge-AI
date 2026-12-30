@@ -32,7 +32,10 @@ PLATFORMS = {"youtube": "YouTube", "instagram": "Instagram", "linkedin": "Linked
 META_VERSION = "v27.0"
 META_DIALOG = f"https://www.facebook.com/{META_VERSION}/dialog/oauth"
 META_API = f"https://graph.facebook.com/{META_VERSION}"
-META_SCOPES = ["instagram_basic", "instagram_content_publish", "pages_show_list", "pages_read_engagement"]
+# business_management: without it /me/accounts leaves out, silently, every Page that belongs to a business portfolio
+# (Graph API v17 changelog, "User Accounts")
+META_SCOPES = ["instagram_basic", "instagram_content_publish", "pages_show_list", "pages_read_engagement",
+               "business_management"]
 
 LINKEDIN_AUTH = "https://www.linkedin.com/oauth/v2/authorization"
 LINKEDIN_TOKEN = "https://www.linkedin.com/oauth/v2/accessToken"
@@ -147,7 +150,8 @@ def sign_in_url(settings, platform: str, redirect: str, state: str, challenge: s
     keys = _keys(settings, platform)
     query = {"client_id": keys.client_id, "redirect_uri": redirect, "response_type": "code", "state": state}
     if platform == "instagram":
-        return META_DIALOG + "?" + urllib.parse.urlencode({**query, "scope": ",".join(META_SCOPES)})
+        return META_DIALOG + "?" + urllib.parse.urlencode({
+            **query, "scope": ",".join(META_SCOPES), "auth_type": "rerequest"})  # ask again for what was declined
     return LINKEDIN_AUTH + "?" + urllib.parse.urlencode({**query, "scope": " ".join(LINKEDIN_SCOPES)})
 
 
@@ -188,7 +192,7 @@ def _instagram(http: httpx.Client, keys: AppKeys, code: str, redirect: str) -> l
                                params={**app, "redirect_uri": redirect, "code": code}))
     long = meta_json(http.get(f"{META_API}/oauth/access_token", params={
         **app, "grant_type": "fb_exchange_token", "fb_exchange_token": short["access_token"]}))
-    found, after = [], None
+    found, bare, after = [], [], None  # bare: Pages that came without an Instagram account
     for _ in range(20):  # pages of 100
         params = {"fields": "id,name,access_token,instagram_business_account{id,username}", "limit": 100}
         if after:
@@ -203,14 +207,36 @@ def _instagram(http: httpx.Client, keys: AppKeys, code: str, redirect: str) -> l
                 found.append(Found("instagram", str(ig["id"]), name,
                                    f"https://www.instagram.com/{ig['username']}/" if ig.get("username") else None,
                                    {"access_token": page["access_token"], "page_id": page.get("id")}))
+            else:
+                bare.append(str(page.get("name") or page.get("id")))
         paging = data.get("paging") or {}
         after = (paging.get("cursors") or {}).get("after") if paging.get("next") else None
         if not after:
             break
     if not found:
-        raise Refused("No Instagram account came with this sign-in. It has to be a business or creator account "
-                      "connected to a Facebook Page you manage, and both have to be ticked on Facebook's page.")
+        raise Refused(_why_none(http, long["access_token"], bare))
     return found
+
+
+def _why_none(http: httpx.Client, token: str, bare: list[str]) -> str:
+    """What to change when a sign-in brought no Instagram account."""
+    try:
+        data = meta_json(http.get(f"{META_API}/me/permissions", headers={"Authorization": f"Bearer {token}"}))
+        granted = {p.get("permission") for p in data.get("data") or [] if p.get("status") == "granted"}
+        missing = [s for s in META_SCOPES if s not in granted]
+    except (AccountError, httpx.HTTPError):
+        missing = []  # only the explanation gets shorter
+    if missing:
+        return (f"Facebook did not give ClipForge these permissions: {', '.join(missing)}. Check that your Meta app has "
+                "them, then connect again and allow everything Facebook asks for.")
+    if bare:
+        names = ", ".join(f"“{n}”" for n in bare[:5]) + (f" and {len(bare) - 5} more" if len(bare) > 5 else "")
+        return (f"Facebook shared {names}, but no Instagram account connected to it. The Instagram account has to be a "
+                "business or creator account, connected to the Facebook Page itself (not only to your personal "
+                "profile), and ticked on Facebook's page when you connect.")
+    return ("Facebook shared no Page with ClipForge. Instagram has to be connected to a Facebook Page you manage, not "
+            "only to your personal profile. Connect again and tick the Page, the Instagram account and, if Facebook "
+            "lists one, the business portfolio that owns the Page.")
 
 
 def _linkedin(http: httpx.Client, keys: AppKeys, code: str, redirect: str) -> Found:

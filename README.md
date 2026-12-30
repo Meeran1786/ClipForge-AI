@@ -342,7 +342,10 @@ platforms' own daily limits still apply.
   The video is uploaded straight away as private, and YouTube makes it public
   at its time. The automatic schedule still serves the main channel only.
 - **Instagram:** needs your own Meta app, and business or creator accounts
-  connected to a Facebook Page. One sign-in links every account you tick.
+  connected to a Facebook Page. The app needs `instagram_basic`,
+  `instagram_content_publish`, `pages_show_list`, `pages_read_engagement` and
+  `business_management` (without the last one, Facebook leaves out Pages owned
+  by a business portfolio). One sign-in links every account you tick.
 - **LinkedIn:** needs your own LinkedIn app with "Share on LinkedIn" and "Sign
   In with LinkedIn using OpenID Connect". Personal profiles; sign in again
   every 60 days.

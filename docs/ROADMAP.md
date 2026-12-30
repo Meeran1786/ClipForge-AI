@@ -740,6 +740,10 @@ Plan, gates and results: [PHASE12_PLAN.md](PHASE12_PLAN.md) (sections 8 and 9).
   (three caption-font tests and `test_a_prepared_video_is_analysed`) failed
   there before this work too.
 - Failed and fixed: a post that went out after a retry still showed "Trying again".
+- 2026-12-30, first real Instagram sign-in: refused with "No Instagram account came with this sign-in". ClipForge did
+  not ask for `business_management`, and since Graph API v17 Facebook leaves out Pages owned by a business portfolio
+  without it. It is now asked for, and the refusal says which it was: a permission not given, no Page, or a Page
+  without Instagram. Tested with stand-ins (`test_accounts.py`); the owner's real sign-in still has to be repeated.
 - Not done: a real sign-in and post on each platform (needs the owner's Meta and
   LinkedIn apps); the automatic schedule for accounts other than the main
   channel; TikTok (it keeps posts from unaudited apps private, and does not
