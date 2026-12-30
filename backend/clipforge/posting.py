@@ -38,7 +38,8 @@ LINKEDIN_API = "https://api.linkedin.com/rest"
 LINKEDIN_VERSION = "202611"
 
 LATE_HOURS = 2
-RETRY_MINUTES = (1, 2, 5, 10)  # after a dropped connection or a busy platform; then it is given up
+RETRY_MINUTES = (1, 2, 5, 10, 30)  # after a dropped connection or a busy platform; then it is given up
+IG_PASSING = "request processing failed"  # Instagram calls this final, but the same file often goes through later
 PROCESSING_MINUTES = 30  # how long a platform may take over a video it has received
 LIVE = ("scheduled", "sending", "set", "posted")  # a Short goes to an account once
 
@@ -247,7 +248,7 @@ class _Send:
                 debug = answer.get("debug_info") or {}
                 self.keep(container=None)  # start again with a new one
                 text = debug.get("message") or f"HTTP {resp.status_code}"
-                if debug and not debug.get("retriable"):
+                if debug and not debug.get("retriable") and IG_PASSING not in text.lower():
                     raise Refused(f"Instagram did not take the video: {text}")
                 raise AccountError(f"Instagram did not take the video: {text}")
             self.keep(sent=utcnow().isoformat())
