@@ -744,10 +744,14 @@ Plan, gates and results: [PHASE12_PLAN.md](PHASE12_PLAN.md) (sections 8 and 9).
   not ask for `business_management`, and since Graph API v17 Facebook leaves out Pages owned by a business portfolio
   without it. It is now asked for, and the refusal says which it was: a permission not given, no Page, or a Page
   without Instagram. Tested with stand-ins (`test_accounts.py`); the owner's real sign-in still has to be repeated.
+- 2026-12-30, Facebook Pages: linked by their own sign-in with Instagram's Meta app. Up to 90 s a Short goes out as a
+  Reel, above that as a Page video. The publishing step is sent once; if its answer is lost, the video's status decides.
+  Tested with stand-ins only. Not checked: whether Meta shows a published app's posts to everyone without a review for
+  the owner's own Pages (its rules and other people's reports say so).
 - Not done: a real sign-in and post on each platform (needs the owner's Meta and
   LinkedIn apps); the automatic schedule for accounts other than the main
   channel; TikTok (it keeps posts from unaudited apps private, and does not
-  approve apps for personal use); Facebook Pages; LinkedIn company pages.
+  approve apps for personal use); LinkedIn company pages.
 
 ## Freeing disk space — built 2026-12-29
 

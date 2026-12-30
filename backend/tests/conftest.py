@@ -372,7 +372,7 @@ def no_real_google(monkeypatch):
     monkeypatch.setattr(gmail, "make_http", refuse)
     from clipforge import accounts
 
-    monkeypatch.setattr(accounts, "make_http", refuse)  # Instagram and LinkedIn
+    monkeypatch.setattr(accounts, "make_http", refuse)  # Meta and LinkedIn
     from clipforge import analytics
 
     monkeypatch.setattr(analytics, "make_http", refuse)

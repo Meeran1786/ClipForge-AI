@@ -197,7 +197,7 @@ class SocialAccount(Base):
     __tablename__ = "social_accounts"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    platform: Mapped[str] = mapped_column(String(20))  # youtube | instagram | linkedin
+    platform: Mapped[str] = mapped_column(String(20))  # youtube | instagram | facebook | linkedin
     external_id: Mapped[str] = mapped_column(String(120))  # the platform's own id for it
     name: Mapped[str] = mapped_column(String(200))
     url: Mapped[str | None] = mapped_column(Text, default=None)

@@ -533,8 +533,11 @@ in `data\accounts`. Additional YouTube channels reuse `youtube.py` through
 own sends what is due, so a render does not delay a post; each step is saved
 so a restart carries on. A post is tied to the render the owner agreed to and
 is not sent if the Short was rendered again. If the answer to the step that
-makes a post public is lost, Instagram is asked whether it is out; LinkedIn
-cannot say, so the post is marked failed for the owner to check.
+makes a post public is lost, Instagram and Facebook are asked whether it is
+out; LinkedIn cannot say, so the post is marked failed for the owner to check.
+Facebook Pages (added 2026-12-30) share Instagram's Meta app keys but have their
+own sign-in, so an app without `pages_manage_posts` still connects Instagram.
+Up to `REEL_SECONDS` a Short uses the Reels API, above it the Page video upload.
 
 Clean-up (added 2026-12-29; `cleanup.py`, `api/cleanup.py`): `projects.original`
 and `clips.cleanup` hold when a file is due to go (`since`) or that it went

@@ -43,6 +43,14 @@ class FakePlatforms:
         self.li_drops = False
         self.busy = 0  # this many requests answer 503 first
         self.expired = False
+        self.tasks: list[str] | None = None  # what the owner may do on each Page
+        self.fb_starts: list[str] = []
+        self.fb_file = b""
+        self.fb_finished: list[dict] = []
+        self.fb_drops = False  # the answer to publishing is lost
+        self.fb_refuses = False
+        self.fb_status: dict = {"video_status": "ready", "publishing_phase": {"status": "complete"}}
+        self.fb_upload = "https://rupload.facebook.com/video-upload/v27.0/v1"
 
     def http(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self.handler))
@@ -67,13 +75,23 @@ class FakePlatforms:
                           "instagram_business_account": {"id": ig, "username": name}}
                          for i, (ig, name) in enumerate(self.instagrams)] + [{"id": "x", "name": name, "access_token": "t"}
                                                                    for name in self.bare_pages]
+                if self.tasks is not None:
+                    pages = [{**p, "tasks": self.tasks} for p in pages]
                 more = {"paging": {"next": "more", "cursors": {"after": str(n + 1)}}} if n + 1 < len(pages) else {}
                 return httpx.Response(200, json={"data": pages[n:n + 1], **more})
             if path.endswith("/me/permissions"):
                 if self.permissions_fail:
                     return httpx.Response(500)
                 return httpx.Response(200, json={"data": [
-                    {"permission": p, "status": "declined" if p in self.declined else "granted"} for p in acc.META_SCOPES]})
+                    {"permission": p, "status": "declined" if p in self.declined else "granted"} for p in {*acc.META_SCOPES, *acc.PAGE_SCOPES}]})
+            if path.endswith("/video_reels"):
+                body = dict(urllib.parse.parse_qsl(request.content.decode()))
+                if body["upload_phase"] == "start":
+                    self.fb_starts.append(path)
+                    return httpx.Response(200, json={"video_id": "v1", "upload_url": self.fb_upload})
+                return self.finish(request, {**body, "auth": request.headers["Authorization"]})
+            if q.get("fields") == "status,permalink_url":
+                return httpx.Response(200, json={"status": self.fb_status, "permalink_url": "/reel/v1/"})
             if path.endswith("/media"):
                 self.containers.append({**dict(urllib.parse.parse_qsl(request.content.decode())), "to": path,
                                         "auth": request.headers["Authorization"]})
@@ -88,6 +106,21 @@ class FakePlatforms:
                 return httpx.Response(200, json={"permalink": "https://www.instagram.com/reel/abc/"})
             return httpx.Response(200, json={
                 "status_code": "PUBLISHED" if path.split("/")[-1] in self.published else self.ig_status})
+        if host == "graph-video.facebook.com":
+            if b'name="upload_phase"' in request.content:  # a part of the file
+                self.fb_file += request.content.split(b"application/octet-stream\r\n\r\n")[1].rsplit(b"\r\n--", 1)[0]
+                at = len(self.fb_file)
+                return httpx.Response(200, json={"start_offset": str(at), "end_offset": str(min(at + 60000, self.fb_size))})
+            body = dict(urllib.parse.parse_qsl(request.content.decode()))
+            if body["upload_phase"] == "start":
+                self.fb_size = int(body["file_size"])
+                return httpx.Response(200, json={"upload_session_id": "s1", "video_id": "v9", "start_offset": "0",
+                                                 "end_offset": "60000"})
+            return self.finish(request, body)
+        if path.startswith("/video-upload/"):
+            assert int(request.headers["file_size"]) == len(request.read())
+            self.fb_file = request.content
+            return httpx.Response(200, json={"success": True})
         if host == "rupload.facebook.com":
             self.ig_file = request.read()
             assert request.headers["offset"] == "0" and int(request.headers["file_size"]) == len(self.ig_file)
@@ -120,6 +153,14 @@ class FakePlatforms:
             return httpx.Response(201, headers={"x-restli-id": "urn:li:share:9"})
         raise AssertionError(f"unexpected request to {request.url}")
 
+    def finish(self, request, body: dict) -> httpx.Response:
+        self.fb_finished.append(body)
+        if self.fb_drops:
+            raise httpx.ReadTimeout("no answer", request=request)
+        if self.fb_refuses:
+            return httpx.Response(400, json={"error": {"code": 100, "message": "bad video"}})
+        return httpx.Response(200, json={"success": True})
+
 
 @pytest.fixture
 def web(monkeypatch) -> FakePlatforms:
@@ -136,8 +177,8 @@ def client(settings):
 
 def link(client, platform: str) -> str:
     if platform != "youtube":
-        r = client.put(f"/api/accounts/keys/{platform}", json={
-            "client_id": "app-id", "client_secret": "meta-secret" if platform == "instagram" else "li-secret"})
+        r = client.put(f"/api/accounts/keys/{'instagram' if platform == 'facebook' else platform}", json={
+            "client_id": "app-id", "client_secret": "meta-secret" if platform in ("instagram", "facebook") else "li-secret"})
         assert r.status_code == 200 and "secret" not in r.text
     r = client.post(f"/api/accounts/connect/{platform}")
     assert r.status_code == 200, r.text
@@ -426,6 +467,108 @@ def test_cancelling_and_unlinking_stop_what_is_waiting(client, web, short, setti
     assert len(client.delete(f"/api/accounts/{two}").json()["accounts"]) == 1
     assert not acc.token_file(settings, two).exists()
     assert tick(client, hours=1, minutes=5) == 0 and web.containers == [] and posts(client) == []
+
+
+# ---- Facebook Pages ------------------------------------------------------------------------------------------------
+
+
+def test_facebook_pages_use_the_instagram_app_and_leave_instagram_alone(client, web, settings):
+    assert client.post("/api/accounts/connect/facebook").status_code == 409, "no Meta app yet"
+    url = link(client, "instagram")
+    assert "pages_manage_posts" not in url, "an app without it must still connect Instagram"
+    before = {i: acc.load_token(settings, i) for i in ids(client, "instagram")}
+    url = link(client, "facebook")
+    assert "pages_manage_posts" in url and "business_management" in url
+    data = client.get("/api/accounts").json()
+    assert [a["name"] for a in data["accounts"] if a["platform"] == "facebook"] == ["No Instagram", "Page 0", "Page 1"]
+    assert next(p for p in data["platforms"] if p["id"] == "facebook")["ready"]
+    assert {i: acc.load_token(settings, i) for i in ids(client, "instagram")} == before
+
+
+def test_facebook_sign_ins_that_do_not_work_say_why(client, web):
+    client.put("/api/accounts/keys/instagram", json={"client_id": "app-id", "client_secret": "meta-secret"})
+
+    def refusal() -> str:
+        url = client.post("/api/accounts/connect/facebook").json()["url"]
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        page = client.get(f"/api/accounts/callback?state={q['state']}&code=x")
+        assert page.status_code == 400
+        return page.text
+
+    web.declined = ["pages_manage_posts"]
+    assert "these permissions: pages_manage_posts." in refusal()
+    web.declined, web.tasks = [], ["ANALYZE"]
+    assert "may not create posts" in refusal()
+    web.instagrams, web.bare_pages = [], []
+    assert "shared no Page" in refusal()
+    assert ids(client, "facebook") == []
+
+
+def test_a_short_goes_to_a_page_as_a_reel(client, web, short):
+    link(client, "facebook")
+    page = ids(client, "facebook")[1]
+    ask(client, short, [page])
+    web.fb_status = {"video_status": "processing", "publishing_phase": {"status": "not_started"}}
+    tick(client)
+    tick(client)
+    assert posts(client)[0]["state"] == "sending"
+    web.fb_status = {"video_status": "ready", "publishing_phase": {"status": "complete"}}
+    tick(client)
+    [p] = posts(client)
+    assert p["state"] == "posted" and p["url"] == "https://www.facebook.com/reel/v1/"
+    assert web.fb_starts == ["/v27.0/page0/video_reels"] and web.fb_file == short["file"].read_bytes()
+    [done] = web.fb_finished
+    assert done["video_state"] == "PUBLISHED" and done["video_id"] == "v1" and done["auth"] == "Bearer page-token-ig1"
+    assert done["description"] == "Hello (big) #hello" and done["title"] == "Chat says hello"
+
+
+def test_a_short_over_90_seconds_goes_up_as_a_page_video_in_parts(client, web, short):
+    link(client, "facebook")
+    with client.app.state.ctx.session() as s:
+        c = s.get(Clip, short["clip"])
+        c.final = {**c.final, "duration": 142.4}
+        s.commit()
+    ask(client, short, ids(client, "facebook")[:1])
+    tick(client)
+    assert posts(client)[0]["state"] == "posted" and web.fb_starts == []
+    assert web.fb_file == short["file"].read_bytes() and len(web.fb_file) > 60000
+    assert web.fb_finished[0]["upload_session_id"] == "s1" and web.fb_finished[0]["description"] == "Hello (big) #hello"
+
+
+def test_facebook_publishing_is_asked_for_once_when_the_answer_is_lost(client, web, short):
+    link(client, "facebook")
+    ask(client, short, ids(client, "facebook")[:1])
+    web.fb_drops = True
+    web.fb_status = {"video_status": "processing", "publishing_phase": {"status": "not_started"}}
+    tick(client)
+    tick(client)
+    assert posts(client)[0]["state"] == "sending" and len(web.fb_finished) == 1
+    with client.app.state.ctx.session() as s:
+        post = s.query(SocialPost).one()
+        post.progress = {**post.progress, "sent": (utcnow() - timedelta(minutes=31)).isoformat()}
+        s.commit()
+    tick(client)
+    assert posts(client)[0]["state"] == "failed" and "may appear twice" in posts(client)[0]["note"]
+    assert len(web.fb_finished) == 1
+
+
+def test_facebook_refusals_are_shown(client, web, short):
+    link(client, "facebook")
+    a, b, c = ids(client, "facebook")
+    ask(client, short, [a])
+    web.fb_refuses = True
+    tick(client)
+    assert posts(client)[0]["note"] == "Facebook refused: bad video"
+    web.fb_refuses = False
+    web.fb_status = {"video_status": "processing", "processing_phase": {
+        "status": "not_started", "error": {"message": "Resolution too low."}}}
+    ask(client, short, [b])
+    tick(client)
+    assert "Resolution too low." in posts(client)[0]["note"]
+    web.fb_upload, web.fb_file = "https://example.com/x", b""
+    ask(client, short, [c])
+    tick(client)
+    assert "not its own" in posts(client)[0]["note"] and web.fb_file == b""
 
 
 # ---- additional YouTube channels --------------------------------------------------------------------------------

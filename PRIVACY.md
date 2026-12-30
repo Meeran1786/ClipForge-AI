@@ -41,6 +41,7 @@ to delete it.
 | --- | --- | --- |
 | **YouTube** | The channel's ID, name and address, and the status of videos it uploaded. With a separate sign-in, the channel's YouTube Analytics figures | Videos, thumbnails, titles, descriptions, and privacy and publishing times |
 | **Instagram** (through Facebook sign-in) | The Facebook Pages the user ticks, and the ID and username of the Instagram account connected to each | Videos and captions |
+| **Facebook Pages** (optional) | The ID and name of each Page the user ticks, what the user may do on it, and the status of videos it uploaded | Videos, titles and post text, to those Pages only, never to a personal profile |
 | **LinkedIn** | The user's profile ID and name. LinkedIn's answer may hold other basic profile details, which are not kept | Videos, titles and post text |
 | **Gmail** (optional) | The user's email address, and the email threads ClipForge itself started, to notice replies | Permission requests and follow-ups, only when the user presses Send |
 

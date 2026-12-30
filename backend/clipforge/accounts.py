@@ -1,13 +1,16 @@
-"""Linking the owner's social accounts: any number of YouTube channels, Instagram accounts and LinkedIn profiles.
+"""Linking the owner's social accounts: any number of YouTube channels, Instagram accounts, Facebook Pages and
+LinkedIn profiles.
 
 * Every sign-in happens on the platform's own page in the owner's browser. ClipForge never sees a password; it
   gets a one-time code at /api/accounts/callback and swaps it for a token kept in the data folder.
 * The owner uses their own developer app for each platform: the Google Cloud client from Settings for YouTube,
-  a Meta app for Instagram, a LinkedIn app for LinkedIn. No service in between, so no limit on accounts.
+  one Meta app for Instagram and Facebook Pages, a LinkedIn app for LinkedIn. No service in between, so no limit on accounts.
 * The main YouTube channel (youtube.py, Settings) stays as it was. Channels linked here are additional ones.
 * Instagram needs a business or creator account connected to a Facebook Page: only that sign-in lets a video be
   sent from this computer (the other one makes Instagram fetch it from a public web address). One sign-in links
   every Instagram account the owner ticks.
+* Facebook Pages (never personal profiles: Meta has no way to post to those) are linked by a sign-in of their own,
+  so that a Meta app without the Page permission can still connect Instagram.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ from sqlalchemy import select
 from . import youtube as yt
 from .models import SocialAccount, iso, utcnow
 
-PLATFORMS = {"youtube": "YouTube", "instagram": "Instagram", "linkedin": "LinkedIn"}
+PLATFORMS = {"youtube": "YouTube", "instagram": "Instagram", "facebook": "Facebook Page", "linkedin": "LinkedIn"}
 
 META_VERSION = "v27.0"
 META_DIALOG = f"https://www.facebook.com/{META_VERSION}/dialog/oauth"
@@ -36,6 +39,7 @@ META_API = f"https://graph.facebook.com/{META_VERSION}"
 # (Graph API v17 changelog, "User Accounts")
 META_SCOPES = ["instagram_basic", "instagram_content_publish", "pages_show_list", "pages_read_engagement",
                "business_management"]
+PAGE_SCOPES = ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "business_management"]
 
 LINKEDIN_AUTH = "https://www.linkedin.com/oauth/v2/authorization"
 LINKEDIN_TOKEN = "https://www.linkedin.com/oauth/v2/accessToken"
@@ -56,7 +60,7 @@ class SignInNeeded(Refused):
 
 
 def make_http() -> httpx.Client:
-    """The HTTP client for Instagram and LinkedIn. Tests replace this with a stand-in."""
+    """The HTTP client for Meta (Instagram and Facebook) and LinkedIn. Tests replace this with a stand-in."""
     return httpx.Client(timeout=httpx.Timeout(120.0, connect=20.0), follow_redirects=False)
 
 
@@ -91,6 +95,7 @@ def _keys_file(settings) -> Path:
 
 
 def load_keys(settings, platform: str) -> AppKeys | None:
+    platform = "instagram" if platform == "facebook" else platform  # one Meta app for both
     row = _read(_keys_file(settings)).get(platform) or {}
     return AppKeys(row["client_id"], row["client_secret"]) if row.get("client_id") and row.get("client_secret") else None
 
@@ -149,16 +154,17 @@ def sign_in_url(settings, platform: str, redirect: str, state: str, challenge: s
         return yt.auth_url(client, redirect, state, challenge, prompt="select_account consent")
     keys = _keys(settings, platform)
     query = {"client_id": keys.client_id, "redirect_uri": redirect, "response_type": "code", "state": state}
-    if platform == "instagram":
+    if platform in ("instagram", "facebook"):
+        scopes = META_SCOPES if platform == "instagram" else PAGE_SCOPES
         return META_DIALOG + "?" + urllib.parse.urlencode({
-            **query, "scope": ",".join(META_SCOPES), "auth_type": "rerequest"})  # ask again for what was declined
+            **query, "scope": ",".join(scopes), "auth_type": "rerequest"})  # ask again for what was declined
     return LINKEDIN_AUTH + "?" + urllib.parse.urlencode({**query, "scope": " ".join(LINKEDIN_SCOPES)})
 
 
 def _keys(settings, platform: str) -> AppKeys:
     keys = load_keys(settings, platform)
     if keys is None:
-        raise Refused(f"Add your {'Meta' if platform == 'instagram' else 'LinkedIn'} app's ID and secret first.")
+        raise Refused(f"Add your {'LinkedIn' if platform == 'linkedin' else 'Meta'} app's ID and secret first.")
     return keys
 
 
@@ -169,8 +175,9 @@ def finish_sign_in(settings, platform: str, code: str, verifier: str, redirect: 
         if platform == "youtube":
             return [_youtube(settings, http, code, verifier, redirect)]
         keys = _keys(settings, platform)
-        return _instagram(http, keys, code, redirect) if platform == "instagram" else [
-            _linkedin(http, keys, code, redirect)]
+        if platform == "linkedin":
+            return [_linkedin(http, keys, code, redirect)]
+        return (_instagram if platform == "instagram" else _facebook)(http, keys, code, redirect)
     finally:
         http.close()
 
@@ -186,49 +193,84 @@ def _youtube(settings, http: httpx.Client, code: str, verifier: str, redirect: s
     return Found("youtube", channel["id"], channel["title"], channel["url"], {**token, "channel": channel})
 
 
-def _instagram(http: httpx.Client, keys: AppKeys, code: str, redirect: str) -> list[Found]:
+def _meta_pages(http: httpx.Client, keys: AppKeys, code: str, redirect: str,
+                fields: str) -> tuple[str, list[dict[str, Any]]]:
+    """The lasting sign-in and every Page the owner ticked, each with its own token."""
     app = {"client_id": keys.client_id, "client_secret": keys.client_secret}
     short = meta_json(http.get(f"{META_API}/oauth/access_token",
                                params={**app, "redirect_uri": redirect, "code": code}))
     long = meta_json(http.get(f"{META_API}/oauth/access_token", params={
         **app, "grant_type": "fb_exchange_token", "fb_exchange_token": short["access_token"]}))
-    found, bare, after = [], [], None  # bare: Pages that came without an Instagram account
+    pages, after = [], None
     for _ in range(20):  # pages of 100
-        params = {"fields": "id,name,access_token,instagram_business_account{id,username}", "limit": 100}
+        params = {"fields": f"id,name,access_token,{fields}", "limit": 100}
         if after:
             params["after"] = after
         data = meta_json(http.get(f"{META_API}/me/accounts", params=params,
                                   headers={"Authorization": f"Bearer {long['access_token']}"}))
-        for page in data.get("data") or []:
-            ig = page.get("instagram_business_account") or {}
-            if ig.get("id") and page.get("access_token"):
-                name = ig.get("username") or page.get("name") or ig["id"]
-                # a Page token made from a long-lived sign-in has no end date
-                found.append(Found("instagram", str(ig["id"]), name,
-                                   f"https://www.instagram.com/{ig['username']}/" if ig.get("username") else None,
-                                   {"access_token": page["access_token"], "page_id": page.get("id")}))
-            else:
-                bare.append(str(page.get("name") or page.get("id")))
+        pages += data.get("data") or []
         paging = data.get("paging") or {}
         after = (paging.get("cursors") or {}).get("after") if paging.get("next") else None
         if not after:
             break
+    return long["access_token"], pages
+
+
+def _instagram(http: httpx.Client, keys: AppKeys, code: str, redirect: str) -> list[Found]:
+    token, pages = _meta_pages(http, keys, code, redirect, "instagram_business_account{id,username}")
+    found, bare = [], []  # bare: Pages that came without an Instagram account
+    for page in pages:
+        ig = page.get("instagram_business_account") or {}
+        if ig.get("id") and page.get("access_token"):
+            name = ig.get("username") or page.get("name") or ig["id"]
+            # a Page token made from a long-lived sign-in has no end date
+            found.append(Found("instagram", str(ig["id"]), name,
+                               f"https://www.instagram.com/{ig['username']}/" if ig.get("username") else None,
+                               {"access_token": page["access_token"], "page_id": page.get("id")}))
+        else:
+            bare.append(str(page.get("name") or page.get("id")))
     if not found:
-        raise Refused(_why_none(http, long["access_token"], bare))
+        raise Refused(_why_none(http, token, bare))
     return found
+
+
+def _facebook(http: httpx.Client, keys: AppKeys, code: str, redirect: str) -> list[Found]:
+    token, pages = _meta_pages(http, keys, code, redirect, "tasks")
+    missing = _not_granted(http, token, PAGE_SCOPES)
+    if "pages_manage_posts" in missing or (missing and not pages):
+        raise Refused(_ask_again(missing))
+    # "tasks" is what the owner may do on the Page; a Page where they may not create posts would refuse every one
+    found = [Found("facebook", str(p["id"]), p.get("name") or str(p["id"]), f"https://www.facebook.com/{p['id']}",
+                   {"access_token": p["access_token"]})
+             for p in pages if p.get("access_token") and "CREATE_CONTENT" in (p.get("tasks") or ["CREATE_CONTENT"])]
+    if found:
+        return found
+    if pages:
+        raise Refused("Facebook shared your Pages, but you may not create posts on any of them. Ask for full access "
+                      "to the Page, then connect again.")
+    raise Refused("Facebook shared no Page with ClipForge. Connect again and tick your Pages and, if Facebook lists "
+                  "one, the business portfolio that owns them. Personal profiles cannot be posted to.")
+
+
+def _not_granted(http: httpx.Client, token: str, scopes: list[str]) -> list[str]:
+    try:
+        data = meta_json(http.get(f"{META_API}/me/permissions", headers={"Authorization": f"Bearer {token}"}))
+    except (AccountError, httpx.HTTPError):
+        return []  # only the explanation gets shorter
+    granted = {p.get("permission") for p in data.get("data") or [] if p.get("status") == "granted"}
+    return [s for s in scopes if s not in granted]
+
+
+def _ask_again(missing: list[str]) -> str:
+    return (f"Facebook did not give ClipForge these permissions: {', '.join(missing)}. Check that your Meta app has "
+            "them, then connect again and allow everything Facebook asks for.")
 
 
 def _why_none(http: httpx.Client, token: str, bare: list[str]) -> str:
     """What to change when a sign-in brought no Instagram account."""
-    try:
-        data = meta_json(http.get(f"{META_API}/me/permissions", headers={"Authorization": f"Bearer {token}"}))
-        granted = {p.get("permission") for p in data.get("data") or [] if p.get("status") == "granted"}
-        missing = [s for s in META_SCOPES if s not in granted]
-    except (AccountError, httpx.HTTPError):
-        missing = []  # only the explanation gets shorter
+    missing = _not_granted(http, token, META_SCOPES)
     if missing:
-        return (f"Facebook did not give ClipForge these permissions: {', '.join(missing)}. Check that your Meta app has "
-                "them, then connect again and allow everything Facebook asks for.")
+        return _ask_again(missing)
     if bare:
         names = ", ".join(f"“{n}”" for n in bare[:5]) + (f" and {len(bare) - 5} more" if len(bare) > 5 else "")
         return (f"Facebook shared {names}, but no Instagram account connected to it. The Instagram account has to be a "
@@ -265,7 +307,7 @@ def _json(resp: httpx.Response) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def meta_json(resp: httpx.Response) -> dict[str, Any]:
+def meta_json(resp: httpx.Response, name: str = "Instagram") -> dict[str, Any]:
     data = _json(resp)
     err = data.get("error")
     if resp.status_code < 400 and not err:
@@ -273,10 +315,10 @@ def meta_json(resp: httpx.Response) -> dict[str, Any]:
     err = err if isinstance(err, dict) else {}
     text = err.get("error_user_msg") or err.get("message") or f"HTTP {resp.status_code}"
     if err.get("code") == 190:
-        raise SignInNeeded(f"Instagram no longer accepts this sign-in ({text}). Connect the account again.")
-    if resp.status_code >= 500 or resp.status_code == 429 or err.get("is_transient") or err.get("code") in (1, 2, 4, 17, 32):
-        raise AccountError(f"Instagram did not answer as expected: {text}")
-    raise Refused(f"Instagram refused: {text}")
+        raise SignInNeeded(f"{name} no longer accepts this sign-in ({text}). Connect the account again.")
+    if resp.status_code >= 500 or resp.status_code == 429 or err.get("is_transient") or err.get("code") in (1, 2, 4, 17, 32, 613):
+        raise AccountError(f"{name} did not answer as expected: {text}")
+    raise Refused(f"{name} refused: {text}")
 
 
 def linkedin_json(resp: httpx.Response) -> dict[str, Any]:
