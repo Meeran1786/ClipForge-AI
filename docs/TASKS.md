@@ -516,4 +516,5 @@ under 30 setting combinations checked against real word timings.
 - [~] **One Short to several accounts**, now, at a chosen time or at the next free posting time. Same state.
 - [ ] **Automatic schedule for every account**: only the main YouTube channel has it.
 - [~] **Facebook Pages** (requested 2026-12-30): built and tested with stand-ins; not yet tried with a real Page.
+- [~] **X (Twitter)** (requested 2026-12-30): built and tested with stand-ins; not yet tried with a real account.
 - [ ] **TikTok, LinkedIn company pages.**

@@ -66,6 +66,7 @@ export function PostPanel({ row }: { row: ShortRow }) {
   const [mode, setMode] = useState<When>('slot')
   const [at, setAt] = useState('')
   const [draft, setDraft] = useState<string | null>(null)
+  const [xDraft, setXDraft] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
   const start = useQuery({
     queryKey: ['post-text', row.id, row.meta],
@@ -73,10 +74,14 @@ export function PostPanel({ row }: { row: ShortRow }) {
     enabled: open,
   })
   const text = draft ?? start.data?.text ?? ''
+  const xText = xDraft ?? start.data?.x_text ?? ''
+  const onX = (accounts.data?.accounts ?? []).some((a) => a.platform === 'x' && chosen.includes(a.id))
+  const x = useQuery({ queryKey: ['x-check', xText], queryFn: () => api.xCheck(xText), enabled: onX && !!start.data, placeholderData: (d) => d })
+  const xPrice = x.data ? `$${x.data.price.toFixed(x.data.price < 0.1 ? 3 : 2)}` : ''
   const failedQc = !!row.final?.qc && !row.final.qc.passed
   const send = useMutation({
     mutationFn: () => api.makePosts(p.id, row.id, {
-      account_ids: chosen, when: mode, at: mode === 'at' ? new Date(at).toISOString() : null, text,
+      account_ids: chosen, when: mode, at: mode === 'at' ? new Date(at).toISOString() : null, text, x_text: xText,
       title: row.meta?.title ?? '', confirm: true, override: failedQc,
     }),
     onSuccess: () => {
@@ -84,6 +89,7 @@ export function PostPanel({ row }: { row: ShortRow }) {
       setChosen([])
       setConfirming(false)
       setDraft(null)
+      setXDraft(null)
       void qc.invalidateQueries({ queryKey: ['posts'] })
     },
     onError: () => setConfirming(false),
@@ -92,7 +98,7 @@ export function PostPanel({ row }: { row: ShortRow }) {
   const mine = (posts.data ?? []).filter((x) => x.clip_id === row.id && x.project_id === p.id)
   const busy = new Set(mine.filter((x) => ['scheduled', 'sending', 'set', 'posted'].includes(x.state)).map((x) => x.account_id))
   const picked = accounts.data.accounts.filter((a) => chosen.includes(a.id))
-  const captioned = picked.some((a) => a.platform !== 'youtube')
+  const captioned = picked.some((a) => a.platform !== 'youtube' && a.platform !== 'x')
   const time = mode === 'now' ? 'now' : mode === 'at' ? (at ? `on ${when(new Date(at).toISOString())}` : '') : "at each account's next free posting time"
 
   return (
@@ -101,7 +107,7 @@ export function PostPanel({ row }: { row: ShortRow }) {
         <span className="text-sm font-medium">Other accounts</span>
         {accounts.data.accounts.length === 0 ? (
           <span className="text-xs text-soft">
-            Link more channels, Instagram, Facebook Pages or LinkedIn in <Link className="text-accent hover:underline" to="/accounts">Accounts</Link>.
+            Link more channels, Instagram, Facebook Pages, LinkedIn or X in <Link className="text-accent hover:underline" to="/accounts">Accounts</Link>.
           </span>
         ) : row.review !== 'approved' ? (
           <span className="text-xs text-soft">Approve this Short to post it.</span>
@@ -142,6 +148,19 @@ export function PostPanel({ row }: { row: ShortRow }) {
               <p className="hint">{text.length} characters. Keep the credit lines. YouTube channels get the Short's own title and description.</p>
             </div>
           )}
+          {onX && (
+            <div>
+              <label className="label" htmlFor={`x-text-${row.id}`}>Text for X</label>
+              <textarea id={`x-text-${row.id}`} className="input min-h-32 py-2 text-xs leading-relaxed" value={xText}
+                onChange={(e) => { setConfirming(false); setXDraft(e.target.value) }} />
+              {x.data && (
+                <p className={`hint ${x.data.length > x.data.limit ? 'text-bad' : ''}`}>
+                  {x.data.length} of {x.data.limit} characters. X charges about {xPrice} for this post
+                  {x.data.links > 0 ? ' because it has a link.' : '; a link would make it $0.20.'}
+                </p>
+              )}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <select aria-label="When to post" className="input h-8 w-auto py-0 text-xs" value={mode}
               onChange={(e) => { setConfirming(false); setMode(e.target.value as When) }}>
@@ -154,7 +173,7 @@ export function PostPanel({ row }: { row: ShortRow }) {
                 onChange={(e) => { setConfirming(false); setAt(e.target.value) }} />
             )}
             {!confirming && (
-              <button className="btn btn-primary h-8 px-3" disabled={picked.length === 0 || (mode === 'at' && !at) || (captioned && !start.data)}
+              <button className="btn btn-primary h-8 px-3" disabled={picked.length === 0 || (mode === 'at' && !at) || ((captioned || onX) && !start.data)}
                 onClick={() => { send.reset(); setConfirming(true) }}>
                 {mode === 'now' ? 'Post…' : 'Schedule…'}
               </button>
@@ -167,7 +186,8 @@ export function PostPanel({ row }: { row: ShortRow }) {
                 {picked.map((a) => `${a.platform_name} · ${a.name}`).join(', ')}?
               </p>
               {failedQc && <p className="mt-1 text-xs text-bad">A quality check failed on this Short.</p>}
-              {captioned && mode !== 'now' && (
+              {onX && x.data && <p className="mt-1 text-xs text-soft">X charges about {xPrice} for its post.</p>}
+              {(captioned || onX) && mode !== 'now' && (
                 <p className="mt-1 text-xs text-soft">This computer has to be on, with ClipForge running, at that time.</p>
               )}
               <div className="mt-2 flex gap-2">

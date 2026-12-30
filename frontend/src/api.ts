@@ -666,7 +666,7 @@ export interface CleanupStatus {
 }
 
 export interface SocialPlatform {
-  id: 'youtube' | 'instagram' | 'facebook' | 'linkedin'
+  id: 'youtube' | 'instagram' | 'facebook' | 'linkedin' | 'x'
   name: string
   redirect_uri: string
   ready: boolean
@@ -711,6 +711,7 @@ export interface NewPosts {
   when: 'now' | 'slot' | 'at'
   at: string | null
   text: string
+  x_text: string
   title: string
   confirm: boolean
   override: boolean
@@ -1405,15 +1406,16 @@ export const api = {
   publishShort: (projectId: number, clipId: number, privacy: 'public' | 'unlisted' | 'private', title: string) =>
     post<Clip>(`/api/projects/${projectId}/clips/${clipId}/publish`, { privacy, title, confirm: true }),
   accounts: () => request<AccountsOverview>('/api/accounts'),
-  saveAccountKeys: (platform: 'instagram' | 'linkedin', client_id: string, client_secret: string) =>
+  saveAccountKeys: (platform: 'instagram' | 'linkedin' | 'x', client_id: string, client_secret: string) =>
     request<AccountsOverview>(`/api/accounts/keys/${platform}`, { method: 'PUT', body: JSON.stringify({ client_id, client_secret }) }),
   connectAccount: (platform: SocialPlatform['id']) => post<{ url: string }>(`/api/accounts/connect/${platform}`),
   unlinkAccount: (id: number) => request<AccountsOverview>(`/api/accounts/${id}`, { method: 'DELETE' }),
   posts: () => request<SocialPost[]>('/api/posts'),
   postText: (projectId: number, clipId: number) =>
-    request<{ text: string; title: string }>(`/api/projects/${projectId}/clips/${clipId}/post-text`),
+    request<{ text: string; x_text: string; title: string }>(`/api/projects/${projectId}/clips/${clipId}/post-text`),
   makePosts: (projectId: number, clipId: number, body: NewPosts) =>
     post<SocialPost[]>(`/api/projects/${projectId}/clips/${clipId}/posts`, body),
+  xCheck: (text: string) => post<{ length: number; limit: number; links: number; price: number }>('/api/posts/x-check', { text }),
   retryPost: (id: number) => post<SocialPost>(`/api/posts/${id}/retry`),
   cancelPost: (id: number) => request<SocialPost>(`/api/posts/${id}`, { method: 'DELETE' }),
   schedule: () => request<ScheduleStatus>('/api/schedule'),

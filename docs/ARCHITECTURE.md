@@ -538,6 +538,9 @@ out; LinkedIn cannot say, so the post is marked failed for the owner to check.
 Facebook Pages (added 2026-12-30) share Instagram's Meta app keys but have their
 own sign-in, so an app without `pages_manage_posts` still connects Instagram.
 Up to `REEL_SECONDS` a Short uses the Reels API, above it the Page video upload.
+X (added 2026-12-30): the owner's X app, OAuth 2.0 with PKCE. Access lasts two hours; `accounts.x_access` renews it and
+saves the new single-use refresh token at once. X has its own text (`posting.x_text`, `x_length`), a price per post
+(`x_check`), and like LinkedIn it cannot say whether a post whose answer was lost is out.
 
 Clean-up (added 2026-12-29; `cleanup.py`, `api/cleanup.py`): `projects.original`
 and `clips.cleanup` hold when a file is due to go (`since`) or that it went

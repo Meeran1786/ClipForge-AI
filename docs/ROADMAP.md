@@ -748,6 +748,11 @@ Plan, gates and results: [PHASE12_PLAN.md](PHASE12_PLAN.md) (sections 8 and 9).
   Reel, above that as a Page video. The publishing step is sent once; if its answer is lost, the video's status decides.
   Tested with stand-ins only. Not checked: whether Meta shows a published app's posts to everyone without a review for
   the owner's own Pages (its rules and other people's reports say so).
+- 2026-12-30, X: any number of accounts through the owner's one X app. Its own text of up to 280 characters, by default
+  without links because X charges $0.20 instead of $0.015 for a post with one; the price is shown before confirming.
+  The same Short is refused on a second X account (X's automation rules). Tested with stand-ins only. Not checked: a real
+  1080x1920 upload (X's documentation names 1280x1024 as the largest size but also offers 1080p playback), and
+  whether X bills an address without https:// as a link (ClipForge counts it as one).
 - Not done: a real sign-in and post on each platform (needs the owner's Meta and
   LinkedIn apps); the automatic schedule for accounts other than the main
   channel; TikTok (it keeps posts from unaudited apps private, and does not

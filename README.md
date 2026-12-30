@@ -332,7 +332,8 @@ part of the gameplay itself, so choose the position there.
 
 ## Linked accounts (Accounts page)
 
-Link any number of YouTube channels, Instagram accounts, Facebook Pages and LinkedIn profiles,
+Link any number of YouTube channels, Instagram accounts, Facebook Pages,
+LinkedIn profiles and X accounts,
 then use "Post to accounts…" under a finished Short: choose the accounts, the
 text and a time (now, a chosen time, or each account's next free posting time)
 and confirm. There is no service in between, so no limit on accounts; the
@@ -355,7 +356,14 @@ platforms' own daily limits still apply.
 - **LinkedIn:** needs your own LinkedIn app with "Share on LinkedIn" and "Sign
   In with LinkedIn using OpenID Connect". Personal profiles; sign in again
   every 60 days.
-- Instagram, Facebook and LinkedIn posts are sent by ClipForge itself, so this computer
+- **X:** needs your own X app (console.x.com) with "Read and write", type "Web
+  App, Automated App or Bot" and the redirect address
+  `http://127.0.0.1:8765/api/accounts/callback` (X refuses `localhost`). One app
+  links all your X accounts; switch accounts at x.com before adding the next.
+  X charges your app for each post, about $0.015, or $0.20 when the text has a
+  link (docs.x.com, December 2026); a post without credits fails. X has a text of its own, up to 280 characters. X's rules
+  forbid the same video on several of your accounts, so a Short goes to one.
+- Instagram, Facebook, LinkedIn and X posts are sent by ClipForge itself, so this computer
   has to be on with ClipForge running at that time. A post more than two hours
   late is marked missed and waits for you.
 - App keys and tokens stay in `data/accounts`, which is not in git.

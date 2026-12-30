@@ -5,7 +5,7 @@
   again since then is not sent: that is not the video the owner agreed to.
 * An additional YouTube channel gets the video straight away, private and with its publish time; YouTube makes it
   public then, even when this computer is off.
-* Instagram and LinkedIn have no such thing for apps, and Facebook Pages are treated the same: ClipForge sends the
+* Instagram, LinkedIn and X have no such thing for apps, and Facebook Pages are treated the same: ClipForge sends the
   video when the time comes, so it has to be running. A post more than LATE_HOURS late is marked missed and waits for the owner.
 * Sending happens in small steps that are saved, in a thread of its own, so a long render does not delay a post
   and a restart carries on. The step that makes a post public is never repeated when its outcome is unknown.
@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,7 @@ from sqlalchemy import and_, or_, select, update
 from . import accounts as acc
 from . import schedule
 from . import youtube as yt
-from .accounts import META_API, AccountError, Refused, SignInNeeded, linkedin_json, meta_json
+from .accounts import META_API, AccountError, Refused, SignInNeeded, linkedin_json, meta_json, x_json
 from .models import Clip, Project, SocialAccount, SocialPost, iso, utcnow
 from .rights import publish_status
 
@@ -47,7 +48,11 @@ LIMITS = {
     # text: ClipForge's own limit; Facebook's is far higher
     "facebook": {"text": 5000, "seconds": (3, 20 * 60), "bytes": 1_000_000_000},
     "linkedin": {"text": 3000, "seconds": (3, 30 * 60), "bytes": 500_000_000},
+    # an account without Premium; text is counted by x_length
+    "x": {"text": 280, "seconds": (1, 20 * 60), "bytes": 8_000_000_000},
 }
+X_PRICE, X_PRICE_WITH_LINK = 0.015, 0.20  # US dollars a post (docs.x.com, checked 2026-12-30)
+X_PART = 4 * 1024 * 1024  # X takes parts of up to 8 MB and advises 5 or less
 REEL_SECONDS = 90  # the longest video Facebook's Reels API takes; a longer one goes up as a Page video
 GRAPH_VIDEO = f"https://graph-video.facebook.com/{acc.META_VERSION}"  # Facebook's host for those uploads
 
@@ -62,13 +67,55 @@ def default_text(clip: Clip) -> str:
     return re.sub(r"[ \t]*#shorts\b", "", text, flags=re.I).strip()
 
 
+# what X turns into a link: a web address, also without https://
+_X_LINK = re.compile(r"https?://[^\s]+|(?<![\w@.-])(?:[a-z0-9-]+\.)+(?:com|net|org|info|me|in|io|co|ai|app|dev|tv|gg|uk|us|"
+                     r"shop|store|online|site|live|care|education)(?![\w.-]*\w)(?:/[^\s]*)?", re.I)
+
+
+def x_length(text: str) -> int:
+    """The length as X counts it: a link is 23, an emoji or a CJK letter 2 (joined emoji come out a little high)."""
+    text = unicodedata.normalize("NFC", text)
+    rest = _X_LINK.sub("", text).replace("\ufe0f", "")
+    return 23 * len(_X_LINK.findall(text)) + sum(
+        1 if n <= 4351 or 8192 <= n <= 8205 or 8208 <= n <= 8223 or 8242 <= n <= 8247 else 2 for n in map(ord, rest))
+
+
+def x_check(text: str) -> dict[str, Any]:
+    links = len(_X_LINK.findall(text))
+    return {"length": x_length(text), "limit": LIMITS["x"]["text"], "links": links,
+            "price": X_PRICE_WITH_LINK if links else X_PRICE}
+
+
+def x_text(clip: Clip) -> str:
+    """A caption that fits X: title, credits, then the description and hashtags as far as there is room.
+    Other links are left out, because X charges far more for a post with one; the owner can add one."""
+    blocks = [b.strip() for b in default_text(clip).split("\n\n") if b.strip()]
+    title, credits, others = "\n".join(blocks[:1]), [], []
+    for block in blocks[1:]:
+        lines = block.split("\n")
+        credits += [x for x in lines if x.startswith(("Credit: ", "Original video: ", "Music: "))]
+        rest = [x for x in lines if not x.startswith(("Credit: ", "Original video: ", "Music: "))
+                and not re.match(r".+'s channel: https?://", x)]
+        # a sentence that leads to a link makes no sense without it
+        rest = [x for line in rest for x in re.split(r"(?<=[.!?])\s+", line) if not _X_LINK.search(x)]
+        if rest:
+            others.append("\n".join(rest) if rest[0].startswith("#") else " ".join(rest))
+    text = "\n\n".join(x for x in (title, "\n".join(credits)) if x)
+    for block in sorted(others, key=lambda b: not b.startswith("#")):  # hashtags are the shorter part
+        if x_length(f"{text}\n\n{block}") <= LIMITS["x"]["text"]:
+            text = f"{text}\n\n{block}" if block.startswith("#") or "\n\n#" not in text \
+                else text.replace("\n\n#", f"\n\n{block}\n\n#", 1)
+    return text
+
+
 def text_problem(platform: str, text: str) -> str | None:
     limits = LIMITS.get(platform)
     if not limits:
         return None  # YouTube takes the Short's own title and description, which its checklist checks
     name = acc.PLATFORMS[platform]
-    if len(text) > limits["text"]:
-        return f"The text is {len(text)} characters; {name} allows {limits['text']}."
+    length = x_length(text) if platform == "x" else len(text)
+    if length > limits["text"]:
+        return f"The text is {length} characters; {name} allows {limits['text']}."
     tags = len(re.findall(r"(?<![\w&])#\w+", text))
     if tags > limits.get("hashtags", tags):
         return f"The text has {tags} hashtags; {name} allows {limits['hashtags']}."
@@ -370,6 +417,55 @@ class _Send:
         if self.post.external_id:
             self.post.url = f"https://www.linkedin.com/feed/update/{self.post.external_id}/"
         self.post.state = "posted"
+        return True
+
+
+    # X: the file in parts, X's processing, then the post (which X charges for)
+
+    def x(self, http: httpx.Client) -> bool:
+        if self.done.get("posting"):
+            raise Unknown  # the app stopped while the post was being made
+        head = {"Authorization": f"Bearer {acc.x_access(self.settings, http, self.account.id)}"}
+        upload = f"{acc.X_API}/media/upload"
+        if not self.done.get("media"):
+            media = x_json(http.post(f"{upload}/initialize", headers=head, json={
+                "media_type": "video/mp4", "media_category": "tweet_video",
+                "total_bytes": self.file.stat().st_size}))["data"]["id"]
+            with self.file.open("rb") as fh:
+                for n, part in enumerate(iter(lambda: fh.read(X_PART), b"")):
+                    x_json(http.post(f"{upload}/{media}/append", headers=head, data={"segment_index": str(n)},
+                                     files={"media": ("video.mp4", part, "application/octet-stream")}))
+            state = x_json(http.post(f"{upload}/{media}/finalize", headers=head)).get("data") or {}
+            self.keep(media=str(media), sent=utcnow().isoformat())
+        else:
+            state = x_json(http.get(upload, headers=head, params={
+                "command": "STATUS", "media_id": self.done["media"]})).get("data") or {}
+        work = state.get("processing_info") or {}  # none: nothing left to do
+        if work.get("state") == "failed":
+            error = work.get("error") or {}
+            raise Refused(f"X could not use the video: {error.get('message') or error.get('name') or 'it gave no reason'}")
+        if work and work.get("state") != "succeeded":
+            if self._waited_too_long():
+                raise Refused(f"X was still working on the video after {PROCESSING_MINUTES} minutes.")
+            return False
+        self.keep(posting=True)
+        try:
+            resp = http.post(f"{acc.X_API}/tweets", headers=head, json={
+                "text": self.post.text, "media": {"media_ids": [self.done["media"]]}})
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            self.keep(posting=False)  # it never left this computer
+            raise
+        except httpx.HTTPError as exc:
+            raise Unknown from exc
+        if resp.status_code >= 500:
+            raise Unknown
+        if resp.status_code >= 400:
+            self.keep(posting=False)
+        made = x_json(resp).get("data") or {}
+        if not made.get("id"):
+            raise Unknown
+        self.post.external_id, self.post.state = str(made["id"]), "posted"
+        self.post.url = f"{self.account.url}/status/{made['id']}"
         return True
 
 
