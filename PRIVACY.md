@@ -43,6 +43,7 @@ to delete it.
 | **Instagram** (through Facebook sign-in) | The Facebook Pages the user ticks, and the ID and username of the Instagram account connected to each | Videos and captions |
 | **Facebook Pages** (optional) | The ID and name of each Page the user ticks, what the user may do on it, and the status of videos it uploaded | Videos, titles and post text, to those Pages only, never to a personal profile |
 | **LinkedIn** | The user's profile ID and name. LinkedIn's answer may hold other basic profile details, which are not kept | Videos, titles and post text |
+| **X** (optional) | The account's ID, username and name (the name is not kept), and whether X has finished processing a video | Videos and post text |
 | **Gmail** (optional) | The user's email address, and the email threads ClipForge itself started, to notice replies | Permission requests and follow-ups, only when the user presses Send |
 
 ClipForge uses this information only to provide these features to the user.
@@ -54,7 +55,8 @@ It does not read private messages, contacts or friend lists.
   Their own privacy policies apply:
   [Google and YouTube](https://policies.google.com/privacy),
   [Meta](https://www.facebook.com/privacy/policy/),
-  [LinkedIn](https://www.linkedin.com/legal/privacy-policy).
+  [LinkedIn](https://www.linkedin.com/legal/privacy-policy),
+  [X](https://x.com/en/privacy).
 - **Google's Gemini AI**, through the user's own Google account or key, receives
   text from the video's transcript, still pictures from the video, and details
   such as its title, creator and channel name. It uses them to suggest moments,
@@ -96,6 +98,7 @@ Access can also be withdrawn on the platforms themselves:
 - Google and YouTube: [Google security settings](https://security.google.com/settings/security/permissions)
 - Facebook and Instagram: Settings, then Business integrations or Apps and websites
 - LinkedIn: Settings, then Data privacy, then Permitted services
+- X: Settings, then Security and account access, then Apps and sessions, then Connected apps
 
 Posts already published stay on the platform until the user deletes them there.
 Because the developer holds no user information, there is nothing for the

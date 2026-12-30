@@ -22,7 +22,7 @@ RENDERED = "2026-12-29T10:00:00+00:00"
 
 
 class FakePlatforms:
-    """Stands in for Meta's and LinkedIn's sign-in and posting. Nothing leaves this computer."""
+    """Stands in for Meta's, LinkedIn's and X's sign-in and posting. Nothing leaves this computer."""
 
     def __init__(self) -> None:
         self.instagrams = [("ig1", "peak.moments"), ("ig2", "second.page")]
@@ -52,6 +52,48 @@ class FakePlatforms:
         self.fb_status: dict = {"video_status": "ready", "publishing_phase": {"status": "complete"}}
         self.fb_upload = "https://rupload.facebook.com/video-upload/v27.0/v1"
 
+        self.x_user = ("77", "letsconvert")
+        self.x_refresh = "r0"  # the one refresh token that still works
+        self.x_scope = "tweet.write media.write users.read tweet.read offline.access"
+        self.x_parts: list[bytes] = []
+        self.x_state: dict | None = {"state": "succeeded"}
+        self.x_posts: list[dict] = []
+        self.x_drops = False
+        self.x_error: tuple[int, dict] | None = None  # the answer to posting
+
+    def x(self, request: httpx.Request, path: str, q: dict) -> httpx.Response:
+        if path == "/2/oauth2/token":
+            assert request.headers["Authorization"].startswith("Basic ")
+            body = dict(urllib.parse.parse_qsl(request.content.decode()))
+            if body["grant_type"] == "authorization_code":
+                assert body["code_verifier"] and body["redirect_uri"].startswith("http://127.0.0.1:")
+            elif body["refresh_token"] != self.x_refresh:
+                return httpx.Response(400, json={"error": "invalid_request"})
+            self.x_refresh = f"r{int(self.x_refresh[1:]) + 1}"
+            return httpx.Response(200, json={"access_token": f"x-{self.x_refresh}", "refresh_token": self.x_refresh,
+                                             "expires_in": 7200, "scope": self.x_scope})
+        assert request.headers["Authorization"].startswith("Bearer x-r")
+        if path == "/2/users/me":
+            return httpx.Response(200, json={"data": {"id": self.x_user[0], "username": self.x_user[1], "name": "N"}})
+        if path == "/2/media/upload/initialize":
+            self.x_size = json.loads(request.content)["total_bytes"]
+            return httpx.Response(200, json={"data": {"id": "555"}})
+        if path == "/2/media/upload/555/append":
+            body = request.read()
+            assert f'name="segment_index"\r\n\r\n{len(self.x_parts)}\r\n'.encode() in body
+            self.x_parts.append(body.split(b"application/octet-stream\r\n\r\n")[1].rsplit(b"\r\n--", 1)[0])
+            return httpx.Response(200, json={"data": {}})
+        if path == "/2/media/upload/555/finalize" or (path == "/2/media/upload" and q["command"] == "STATUS"):
+            assert sum(map(len, self.x_parts)) == self.x_size
+            return httpx.Response(200, json={"data": {"id": "555", **({"processing_info": self.x_state} if self.x_state else {})}})
+        assert path == "/2/tweets"
+        self.x_posts.append(json.loads(request.content))
+        if self.x_drops:
+            raise httpx.ReadTimeout("no answer", request=request)
+        if self.x_error:
+            return httpx.Response(self.x_error[0], json=self.x_error[1])
+        return httpx.Response(201, json={"data": {"id": "999", "text": "t"}})
+
     def http(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self.handler))
 
@@ -64,6 +106,8 @@ class FakePlatforms:
             return httpx.Response(503)
         if self.expired:
             return httpx.Response(401, json={"message": "expired", "error": {"code": 190, "message": "expired"}})
+        if host == "api.x.com":
+            return self.x(request, path, q)
         if host == "graph.facebook.com":
             if path.endswith("/oauth/access_token"):
                 assert q["client_secret"] == "meta-secret"
@@ -569,6 +613,110 @@ def test_facebook_refusals_are_shown(client, web, short):
     ask(client, short, [c])
     tick(client)
     assert "not its own" in posts(client)[0]["note"] and web.fb_file == b""
+
+
+# ---- X ---------------------------------------------------------------------------------------------------------------
+
+
+def test_several_x_accounts_through_one_app(client, web, settings):
+    url = link(client, "x")
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    assert url.startswith("https://x.com/i/oauth2/authorize?") and q["code_challenge_method"] == "S256"
+    assert q["redirect_uri"].startswith("http://127.0.0.1:"), "X refuses localhost"
+    assert {"tweet.write", "media.write", "offline.access"} <= set(q["scope"].split())
+    web.x_user = ("78", "shoutout")
+    link(client, "x")
+    assert [a["name"] for a in client.get("/api/accounts").json()["accounts"]] == ["@letsconvert", "@shoutout"]
+    web.x_scope = "tweet.read users.read"
+    url = client.post("/api/accounts/connect/x").json()["url"]
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    page = client.get(f"/api/accounts/callback?state={q['state']}&code=x")
+    assert page.status_code == 400 and "Read and write" in page.text
+
+
+def test_a_short_goes_to_one_x_account_with_a_text_of_its_own(client, web, short, monkeypatch):
+    monkeypatch.setattr(posting, "X_PART", 60000)
+    link(client, "x")
+    web.x_user = ("78", "shoutout")
+    link(client, "x")
+    link(client, "linkedin")
+    one, two = ids(client, "x")
+    assert "same video on several" in ask(client, short, [one, two]).json()["error"] and posts(client) == []
+    assert "allows 280" in ask(client, short, [one], x_text="y" * 281).json()["error"]
+    web.x_state = {"state": "pending", "check_after_secs": 1}
+    assert ask(client, short, [one, *ids(client, "linkedin")], x_text="For X").status_code == 200
+    assert "same video on several" in ask(client, short, [two]).json()["error"]
+    tick(client)
+    assert web.x_posts == []
+    web.x_state = {"state": "succeeded"}
+    tick(client)
+    assert web.x_posts == [{"text": "For X", "media": {"media_ids": ["555"]}}]
+    assert len(web.x_parts) == 2 and b"".join(web.x_parts) == short["file"].read_bytes()
+    assert web.li_posts[0]["commentary"].startswith("Hello")
+    assert "https://x.com/letsconvert/status/999" in {p["url"] for p in posts(client)}
+
+
+def test_x_access_is_renewed_and_the_new_key_is_kept(client, web, short, settings):
+    link(client, "x")
+    [a] = ids(client, "x")
+    token = acc.load_token(settings, a)
+    acc.save_token(settings, a, {**token, "expires_at": 0})
+    ask(client, short, [a])
+    tick(client)
+    assert posts(client)[0]["state"] == "posted" and acc.load_token(settings, a)["refresh_token"] == web.x_refresh == "r2"
+    acc.save_token(settings, a, {**token, "expires_at": 0})  # a spent one
+    with acc.make_http() as http, pytest.raises(acc.SignInNeeded):
+        acc.x_access(settings, http, a)
+
+
+@pytest.mark.parametrize("error, says", [
+    ((402, {"title": "CreditsDepleted", "detail": "no credits"}), "Add some in X's developer console"),
+    ((403, {"detail": "You are not allowed to create a Post with duplicate content."}), "duplicate content"),
+    ((503, {}), "may appear twice")])
+def test_x_refusals_say_what_to_do_and_a_post_is_never_paid_for_twice(client, web, short, error, says):
+    link(client, "x")
+    ask(client, short, ids(client, "x"))
+    web.x_error = error
+    tick(client)
+    tick(client, minutes=60)
+    assert posts(client)[0]["state"] == "failed" and says in posts(client)[0]["note"]
+    assert len(web.x_posts) == 1
+
+
+def test_a_lost_answer_from_x_is_not_repeated(client, web, short):
+    link(client, "x")
+    ask(client, short, ids(client, "x"))
+    web.x_drops = True
+    tick(client)
+    tick(client, minutes=60)
+    assert "may appear twice" in posts(client)[0]["note"] and len(web.x_posts) == 1
+
+
+def test_a_video_x_cannot_use_costs_nothing(client, web, short):
+    link(client, "x")
+    ask(client, short, ids(client, "x"))
+    web.x_state = {"state": "failed", "error": {"message": "Unsupported dimensions"}}
+    tick(client)
+    assert "Unsupported dimensions" in posts(client)[0]["note"] and web.x_posts == []
+
+
+def test_text_for_x_is_counted_and_shortened_as_x_does(client):
+    assert posting.x_length("abc") == 3 and posting.x_length("నమస్తే") == 6 and posting.x_length("日本") == 4
+    assert posting.x_length("a https://example.com/" + "x" * 90) == 25 and posting.x_length("❤️") == 2
+    for text, links in (("see letsconvertpdf.com now", 1), ("Free: https://shout-out.me", 1), ("me@example.com", 0),
+                        ("One app. In short, 4.5 stars", 0), ("https://a.com/b.", 1)):
+        assert posting.x_check(text)["links"] == links, text
+    r = client.post("/api/posts/x-check", json={"text": "at shout-out.me"}).json()
+    assert r == {"length": 18 + 8, "limit": 280, "links": 1, "price": 0.2} and posting.x_check("hi")["price"] == 0.015
+
+    def text(title, description):
+        return posting.x_text(Clip(meta={"title": title, "description": description}))
+
+    assert text("About to pay?", "Photos lie. Ask people.\n\nSearch at https://kiraayasense.com\n\n#PG #Rent #Shorts") \
+        == "About to pay?\n\nPhotos lie. Ask people.\n\n#PG #Rent"
+    credited = text("Win", "Credit: Ann on Twitch\nOriginal video: https://twitch.tv/v/1\nAnn's channel: https://twitch.tv/ann\n\n"
+                    + "Long words. " * 40 + "\n\nMusic: Song by Bo\n\n#a")
+    assert credited == "Win\n\nCredit: Ann on Twitch\nOriginal video: https://twitch.tv/v/1\nMusic: Song by Bo\n\n#a"
 
 
 # ---- additional YouTube channels --------------------------------------------------------------------------------

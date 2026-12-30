@@ -10,6 +10,12 @@ posted, with a prompt to download first. Both work by hand and automatically;
 automatic is off until turned on in Settings. **Open for the owner:** turn it on.
 Details: ROADMAP.md, "Freeing disk space".
 
+## 2026-12-30: X (Twitter)
+
+Linked accounts now include any number of X accounts, each Short on one of them.
+Tested with stand-ins only. **Open for the owner:** create the X app, buy
+credits, connect, and check one post. Details: ROADMAP.md, "Linked accounts".
+
 ## 2026-12-30: Facebook Pages
 
 Linked accounts now include Facebook Pages, through the same Meta app as

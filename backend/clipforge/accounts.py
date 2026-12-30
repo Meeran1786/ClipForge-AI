@@ -1,16 +1,18 @@
-"""Linking the owner's social accounts: any number of YouTube channels, Instagram accounts, Facebook Pages and
-LinkedIn profiles.
+"""Linking the owner's social accounts: any number of YouTube channels, Instagram accounts, Facebook Pages,
+LinkedIn profiles and X accounts.
 
 * Every sign-in happens on the platform's own page in the owner's browser. ClipForge never sees a password; it
   gets a one-time code at /api/accounts/callback and swaps it for a token kept in the data folder.
 * The owner uses their own developer app for each platform: the Google Cloud client from Settings for YouTube,
-  one Meta app for Instagram and Facebook Pages, a LinkedIn app for LinkedIn. No service in between, so no limit on accounts.
+  one Meta app for Instagram and Facebook Pages, a LinkedIn app for LinkedIn, an X app for X. No service in between, so no limit on accounts.
 * The main YouTube channel (youtube.py, Settings) stays as it was. Channels linked here are additional ones.
 * Instagram needs a business or creator account connected to a Facebook Page: only that sign-in lets a video be
   sent from this computer (the other one makes Instagram fetch it from a public web address). One sign-in links
   every Instagram account the owner ticks.
 * Facebook Pages (never personal profiles: Meta has no way to post to those) are linked by a sign-in of their own,
   so that a Meta app without the Page permission can still connect Instagram.
+* X charges the owner's X app for every post (credits bought in its developer console). Its sign-in lasts two hours
+  and is renewed with a key that works once, so each new key is saved before anything else happens.
 """
 
 from __future__ import annotations
@@ -30,7 +32,8 @@ from sqlalchemy import select
 from . import youtube as yt
 from .models import SocialAccount, iso, utcnow
 
-PLATFORMS = {"youtube": "YouTube", "instagram": "Instagram", "facebook": "Facebook Page", "linkedin": "LinkedIn"}
+PLATFORMS = {"youtube": "YouTube", "instagram": "Instagram", "facebook": "Facebook Page", "linkedin": "LinkedIn",
+             "x": "X"}
 
 META_VERSION = "v27.0"
 META_DIALOG = f"https://www.facebook.com/{META_VERSION}/dialog/oauth"
@@ -46,6 +49,10 @@ LINKEDIN_TOKEN = "https://www.linkedin.com/oauth/v2/accessToken"
 LINKEDIN_USER = "https://api.linkedin.com/v2/userinfo"
 LINKEDIN_SCOPES = ["openid", "profile", "w_member_social"]
 
+X_AUTH = "https://x.com/i/oauth2/authorize"
+X_API = "https://api.x.com/2"
+X_SCOPES = ["tweet.read", "tweet.write", "users.read", "media.write", "offline.access"]
+
 
 class AccountError(RuntimeError):
     """Something went wrong talking to a platform (worth trying again)."""
@@ -60,7 +67,7 @@ class SignInNeeded(Refused):
 
 
 def make_http() -> httpx.Client:
-    """The HTTP client for Meta (Instagram and Facebook) and LinkedIn. Tests replace this with a stand-in."""
+    """The HTTP client for Meta (Instagram and Facebook), LinkedIn and X. Tests replace this with a stand-in."""
     return httpx.Client(timeout=httpx.Timeout(120.0, connect=20.0), follow_redirects=False)
 
 
@@ -142,8 +149,8 @@ class Found:
 
 
 def redirect_uri(platform: str, port: int) -> str:
-    # Google's desktop clients take any port on 127.0.0.1; Meta and LinkedIn are told this exact address
-    host = "127.0.0.1" if platform == "youtube" else "localhost"
+    # Google's desktop clients take any port on 127.0.0.1; the others are told this exact address (X refuses "localhost")
+    host = "127.0.0.1" if platform in ("youtube", "x") else "localhost"
     return f"http://{host}:{port}/api/accounts/callback"
 
 
@@ -158,13 +165,18 @@ def sign_in_url(settings, platform: str, redirect: str, state: str, challenge: s
         scopes = META_SCOPES if platform == "instagram" else PAGE_SCOPES
         return META_DIALOG + "?" + urllib.parse.urlencode({
             **query, "scope": ",".join(scopes), "auth_type": "rerequest"})  # ask again for what was declined
+    if platform == "x":
+        return X_AUTH + "?" + urllib.parse.urlencode({
+            **query, "scope": " ".join(X_SCOPES), "code_challenge": challenge, "code_challenge_method": "S256"},
+            quote_via=urllib.parse.quote)
     return LINKEDIN_AUTH + "?" + urllib.parse.urlencode({**query, "scope": " ".join(LINKEDIN_SCOPES)})
 
 
 def _keys(settings, platform: str) -> AppKeys:
     keys = load_keys(settings, platform)
     if keys is None:
-        raise Refused(f"Add your {'LinkedIn' if platform == 'linkedin' else 'Meta'} app's ID and secret first.")
+        app = {"linkedin": "LinkedIn", "x": "X"}.get(platform, "Meta")
+        raise Refused(f"Add your {app} app's ID and secret first.")
     return keys
 
 
@@ -177,6 +189,8 @@ def finish_sign_in(settings, platform: str, code: str, verifier: str, redirect: 
         keys = _keys(settings, platform)
         if platform == "linkedin":
             return [_linkedin(http, keys, code, redirect)]
+        if platform == "x":
+            return [_x(http, keys, code, verifier, redirect)]
         return (_instagram if platform == "instagram" else _facebook)(http, keys, code, redirect)
     finally:
         http.close()
@@ -296,6 +310,42 @@ def _linkedin(http: httpx.Client, keys: AppKeys, code: str, redirect: str) -> Fo
                  utcnow() + timedelta(seconds=seconds) if seconds else None)
 
 
+def _x(http: httpx.Client, keys: AppKeys, code: str, verifier: str, redirect: str) -> Found:
+    data = x_json(http.post(f"{X_API}/oauth2/token", auth=(keys.client_id, keys.client_secret), data={
+        "grant_type": "authorization_code", "code": code, "redirect_uri": redirect, "code_verifier": verifier}))
+    granted = set((data.get("scope") or "").split())
+    if granted and ("tweet.write" not in granted or not granted & {"media.write", "media"}):
+        raise Refused("X did not allow posting videos. Set your X app's permissions to “Read and write”, then connect again.")
+    if not data.get("refresh_token"):
+        raise Refused("X gave no lasting access. Connect again and allow everything X asks for.")
+    me = x_json(http.get(f"{X_API}/users/me", headers={"Authorization": f"Bearer {data['access_token']}"}))["data"]
+    return Found("x", str(me["id"]), f"@{me['username']}", f"https://x.com/{me['username']}", _x_token(data))
+
+
+def _x_token(data: dict[str, Any]) -> dict[str, Any]:
+    return {"access_token": data["access_token"], "refresh_token": data["refresh_token"],
+            "expires_at": time.time() + float(data.get("expires_in") or 7200)}
+
+
+def x_access(settings, http: httpx.Client, account_id: int) -> str:
+    """A working access token for an X account. Renewing gives a new refresh token too; the old one is spent."""
+    token = load_token(settings, account_id) or {}
+    if token.get("access_token") and float(token.get("expires_at") or 0) > time.time() + 900:  # enough for an upload
+        return token["access_token"]
+    if not token.get("refresh_token"):
+        raise SignInNeeded("Connect this X account again.")
+    keys = _keys(settings, "x")
+    resp = http.post(f"{X_API}/oauth2/token", auth=(keys.client_id, keys.client_secret), data={
+        "grant_type": "refresh_token", "refresh_token": token["refresh_token"]})
+    if resp.status_code in (400, 401):
+        if _json(resp).get("error") in ("invalid_client", "unauthorized_client"):
+            raise Refused("X does not accept your app's Client ID and secret. Check them on the Accounts page.")
+        raise SignInNeeded("X no longer accepts this sign-in. Connect the account again.")
+    token = _x_token(x_json(resp))
+    save_token(settings, account_id, token)
+    return token["access_token"]
+
+
 # ---- reading the platforms' answers -----------------------------------------------------------------
 
 
@@ -331,6 +381,23 @@ def linkedin_json(resp: httpx.Response) -> dict[str, Any]:
     if resp.status_code >= 500 or resp.status_code == 429:
         raise AccountError(f"LinkedIn did not answer as expected: {text}")
     raise Refused(f"LinkedIn refused: {text}")
+
+
+def x_json(resp: httpx.Response) -> dict[str, Any]:
+    data = _json(resp)
+    if resp.status_code < 400:
+        return data
+    errors = data.get("errors") or [{}]
+    first = errors[0] if isinstance(errors, list) and isinstance(errors[0], dict) else {}
+    text = (data.get("detail") or data.get("error_description") or first.get("message") or first.get("detail")
+            or data.get("title") or f"HTTP {resp.status_code}")
+    if resp.status_code == 401:
+        raise SignInNeeded(f"X no longer accepts this sign-in ({text}). Connect the account again.")
+    if resp.status_code == 402:
+        raise Refused(f"X wants credits before it does this ({text}). Add some in X's developer console, then try again.")
+    if resp.status_code >= 500 or resp.status_code == 429:
+        raise AccountError(f"X did not answer as expected: {text}")
+    raise Refused(f"X refused: {text}")
 
 
 # ---- the linked accounts -----------------------------------------------------------------------------

@@ -39,6 +39,17 @@ const HOW: Record<SocialPlatform['id'], { needs: string; steps: string[]; portal
       'Under Auth, add the redirect address below. Then copy the Client ID and Client secret here.',
     ],
   },
+  x: {
+    needs: 'X links the account you are signed in to at x.com. To add another one, switch accounts there first. X charges you for each post: about $0.015, or $0.20 if the text has a link.',
+    portal: 'https://console.x.com',
+    keys: ['Client ID', 'Client secret'],
+    steps: [
+      'Create one app in X’s developer console. It works for all your X accounts.',
+      'In its user authentication settings choose “Read and write” and “Web App, Automated App or Bot”, and add the redirect address below exactly as it is.',
+      'Buy a small amount of credits. Before you save a card, check the auto-recharge amount and set a spending limit.',
+      'Copy the OAuth 2.0 Client ID and Client secret here (not the API key).',
+    ],
+  },
 }
 
 function Account({ a }: { a: LinkedAccount }) {
@@ -89,7 +100,7 @@ function PlatformCard({ p, accounts, main }: { p: SocialPlatform; accounts: Link
   const [id, setId] = useState('')
   const [secret, setSecret] = useState('')
   const save = useMutation({
-    mutationFn: () => api.saveAccountKeys(p.id as 'instagram' | 'linkedin', id.trim(), secret.trim()),
+    mutationFn: () => api.saveAccountKeys(p.id as 'instagram' | 'linkedin' | 'x', id.trim(), secret.trim()),
     onSuccess: (d) => {
       qc.setQueryData(['accounts'], d)
       setId('')
@@ -158,7 +169,7 @@ function PlatformCard({ p, accounts, main }: { p: SocialPlatform; accounts: Link
                 <input aria-label={`${p.name} ${how.keys[1]}`} className="input min-w-0 flex-1" placeholder={how.keys[1]} value={secret}
                   type="password" autoComplete="off" onChange={(e) => setSecret(e.target.value)} />
                 <button className="btn" disabled={!id.trim() || !secret.trim() || save.isPending} onClick={() => save.mutate()}>Save</button>
-                <a className="btn" href={how.portal} target="_blank" rel="noreferrer">Open {p.id === 'instagram' ? 'Meta' : 'LinkedIn'} apps</a>
+                <a className="btn" href={how.portal} target="_blank" rel="noreferrer">Open {p.id === 'instagram' ? 'Meta' : p.name} apps</a>
               </div>
               <p className="hint mt-2">The keys stay on this computer, in ClipForge's data folder.</p>
             </>
@@ -195,7 +206,7 @@ export default function Accounts() {
         )}
         <Section title={`Waiting to go out (${waiting.length})`}>
           <p className="mb-2 text-xs text-soft">
-            Keep this computer on and ClipForge running at the time of an Instagram, Facebook or LinkedIn post. YouTube holds its
+            Keep this computer on and ClipForge running at the time of an Instagram, Facebook, LinkedIn or X post. YouTube holds its
             own videos, so those go public either way.
           </p>
           {waiting.length === 0 ? (

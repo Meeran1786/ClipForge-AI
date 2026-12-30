@@ -109,11 +109,12 @@ Run from the repository root (`D:\ClipForge-AI`).
 - **YouTube Shorts rules live only in `youtube.shorts_checklist()`**; never
   re-implement a rule in the frontend or another endpoint.
 - **Phase 11 is YouTube Shorts only**: no Reels, TikTok or multi-platform export. Linked accounts (asked for by
-  the owner on 2026-12-29) are the exception: finished Shorts also go to more YouTube channels, Instagram, Facebook Pages (2026-12-30) and LinkedIn.
+  the owner on 2026-12-29) are the exception: finished Shorts also go to more YouTube channels, Instagram, Facebook Pages (2026-12-30), LinkedIn and X (2026-12-30).
 - **A post to a linked account needs the owner's confirmation** (`confirm: true`, the exact title, the accounts, text
   and time). `posting.blocker` checks rights and the checklist when it is made and again before sending. The step that
   makes a post public is never repeated when its outcome is unknown. Never link an account or post from a session.
-  Tests reach Instagram, Facebook and LinkedIn only through a stand-in for `accounts.make_http`.
+  A Short goes to one X account only (X's rule on
+  duplicate posts); each X post costs the owner money. Tests reach Instagram, Facebook, LinkedIn and X only through a stand-in for `accounts.make_http`.
 - **YouTube: private uploads only; public only with the owner's confirmation**
   (`confirm: true` plus the exact title). `publish_blocker` refuses unconfirmed
   rights in the API and again in the upload stage. Never sign in, upload or

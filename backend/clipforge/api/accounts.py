@@ -23,7 +23,7 @@ from .youtube import PENDING_SECONDS, _page
 
 router = APIRouter(prefix="/api", tags=["accounts"])
 
-Platform = Literal["youtube", "instagram", "facebook", "linkedin"]
+Platform = Literal["youtube", "instagram", "facebook", "linkedin", "x"]
 _PENDING: dict[str, tuple[str, str, str, float]] = {}  # state -> (platform, code verifier, redirect uri, when)
 _LOCK = threading.Lock()
 
@@ -38,6 +38,7 @@ class PostRequest(BaseModel):
     when: Literal["now", "slot", "at"]
     at: str | None = None  # with "at": the chosen time (ISO)
     text: str = Field(default="", max_length=5000)  # for Instagram, Facebook and LinkedIn
+    x_text: str | None = Field(default=None, max_length=5000)  # for X, whose limit is far lower; None: the same text
     title: str  # the title the owner saw; must still be the Short's
     confirm: bool = False  # the owner's yes: these accounts, this text, this time, for everyone to see
     override: bool = False  # although a quality check failed
@@ -70,9 +71,9 @@ def overview(request: Request, ctx: AppContext = Depends(get_ctx)) -> dict:
 
 
 @router.put("/accounts/keys/{platform}")
-def set_keys(platform: Literal["instagram", "linkedin"], body: Keys, request: Request,
+def set_keys(platform: Literal["instagram", "linkedin", "x"], body: Keys, request: Request,
              ctx: AppContext = Depends(get_ctx)) -> dict:
-    """The ID and secret of the owner's own Meta or LinkedIn app. The secret is never sent back."""
+    """The ID and secret of the owner's own Meta, LinkedIn or X app. The secret is never sent back."""
     acc.save_keys(ctx.settings, platform, body.client_id, body.client_secret)
     return _overview(request, ctx)
 
@@ -164,7 +165,17 @@ def list_posts(ctx: AppContext = Depends(get_ctx)) -> list[dict]:
 def post_text(project_id: int, clip_id: int, ctx: AppContext = Depends(get_ctx)) -> dict:
     with ctx.session() as s:
         _project, clip = _find(s, project_id, clip_id)
-        return {"text": posting.default_text(clip), "title": (clip.meta or {}).get("title") or ""}
+        return {"text": posting.default_text(clip), "x_text": posting.x_text(clip), "title": (clip.meta or {}).get("title") or ""}
+
+
+class XText(BaseModel):
+    text: str = Field(max_length=5000)
+
+
+@router.post("/posts/x-check")
+def x_check(body: XText) -> dict:
+    """How long X counts this text and what X charges for posting it."""
+    return posting.x_check(body.text)
 
 
 def _find(s, project_id: int, clip_id: int) -> tuple[Project, Clip]:
@@ -202,8 +213,9 @@ def make_posts(project_id: int, clip_id: int, body: PostRequest, ctx: AppContext
             if account is None:
                 raise HTTPException(404, "Account not found")
             who = f"{acc.PLATFORMS[account.platform]} · {account.name}"
+            text = body.x_text if account.platform == "x" and body.x_text is not None else body.text
             why = posting.blocker(s, project, clip, account.platform, body.override) or posting.text_problem(
-                account.platform, body.text)
+                account.platform, text)
             if why:
                 raise HTTPException(409, f"Not posted to {who}. {why}")
             earlier = s.scalars(select(SocialPost).where(
@@ -214,6 +226,13 @@ def make_posts(project_id: int, clip_id: int, body: PostRequest, ctx: AppContext
                 raise HTTPException(409, f"This Short is already posted to or waiting for {who}.")
             if any(p.external_id for p in earlier):
                 raise HTTPException(409, f"This Short is already on {who} but not public yet. Use “Try again” on it.")
+            # X's automation rules: no same or similar post on several accounts of one owner; it suspends for that
+            if account.platform == "x" and (any(p.platform == "x" for p in new) or s.scalar(select(SocialPost.id).where(
+                    SocialPost.clip_id == clip_id, SocialPost.project_id == project_id, SocialPost.platform == "x",
+                    SocialPost.account_id != account_id, SocialPost.created_at >= clip.created_at,
+                    SocialPost.state.in_(posting.LIVE)))):
+                raise HTTPException(409, f"Not posted to {who}. X does not allow the same video on several of your "
+                                         "accounts and may suspend them. Choose one X account for this Short.")
             due = now if body.when == "now" else chosen or posting.next_free(s, cfg, account_id, now)
             if due is None:
                 raise HTTPException(409, "No free posting time in the next 30 days. Add posting times.")
@@ -224,7 +243,7 @@ def make_posts(project_id: int, clip_id: int, body: PostRequest, ctx: AppContext
                 p.state = "cancelled"  # replaced by this one
             new.append(SocialPost(
                 clip_id=clip_id, project_id=project_id, account_id=account_id, platform=account.platform,
-                account_name=account.name, due_at=due, at_once=body.when == "now", title=title, text=body.text,
+                account_name=account.name, due_at=due, at_once=body.when == "now", title=title, text=text,
                 render=clip.final.get("rendered_at"), override=body.override, created_at=now))
         s.add_all(new)
         s.commit()
