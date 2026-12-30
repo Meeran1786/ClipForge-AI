@@ -26,6 +26,9 @@ class FakePlatforms:
 
     def __init__(self) -> None:
         self.instagrams = [("ig1", "peak.moments"), ("ig2", "second.page")]
+        self.bare_pages = ["No Instagram"]
+        self.declined: list[str] = []
+        self.permissions_fail = False
         self.person = ("p1", "Owner One")
         self.requests: list[tuple[str, str]] = []
         self.containers: list[dict] = []
@@ -62,10 +65,15 @@ class FakePlatforms:
                 n = int(q.get("after", 0))  # one Page per answer, to try the paging
                 pages = [{"id": f"page{i}", "name": f"Page {i}", "access_token": f"page-token-{ig}",
                           "instagram_business_account": {"id": ig, "username": name}}
-                         for i, (ig, name) in enumerate(self.instagrams)] + [{"id": "x", "name": "No Instagram",
-                                                                              "access_token": "t"}]
+                         for i, (ig, name) in enumerate(self.instagrams)] + [{"id": "x", "name": name, "access_token": "t"}
+                                                                   for name in self.bare_pages]
                 more = {"paging": {"next": "more", "cursors": {"after": str(n + 1)}}} if n + 1 < len(pages) else {}
                 return httpx.Response(200, json={"data": pages[n:n + 1], **more})
+            if path.endswith("/me/permissions"):
+                if self.permissions_fail:
+                    return httpx.Response(500)
+                return httpx.Response(200, json={"data": [
+                    {"permission": p, "status": "declined" if p in self.declined else "granted"} for p in acc.META_SCOPES]})
             if path.endswith("/media"):
                 self.containers.append({**dict(urllib.parse.parse_qsl(request.content.decode())), "to": path,
                                         "auth": request.headers["Authorization"]})
@@ -185,6 +193,7 @@ def test_one_instagram_sign_in_links_every_account_and_linkedin_adds_one_each_ti
     url = link(client, "instagram")
     q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
     assert url.startswith("https://www.facebook.com/") and "instagram_content_publish" in q["scope"]
+    assert "business_management" in q["scope"], "or Pages owned by a business portfolio are left out"
     assert q["redirect_uri"].startswith("http://localhost:") and q["redirect_uri"].endswith("/api/accounts/callback")
     link(client, "linkedin")
     web.person = ("p2", "Owner Two")
@@ -233,9 +242,24 @@ def test_sign_ins_that_do_not_work_say_why(client, web):
     assert client.get("/api/accounts/callback?state=made-up&code=x").status_code == 400 and web.requests == []
     web.instagrams = []
     client.put("/api/accounts/keys/instagram", json={"client_id": "app-id", "client_secret": "meta-secret"})
-    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(client.post("/api/accounts/connect/instagram").json()["url"]).query))
-    page = client.get(f"/api/accounts/callback?state={q['state']}&code=x")
-    assert page.status_code == 400 and "connected to a Facebook Page" in page.text
+
+    def try_instagram():
+        url = client.post("/api/accounts/connect/instagram").json()["url"]
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        page = client.get(f"/api/accounts/callback?state={q['state']}&code=x")
+        assert page.status_code == 400
+        return q, page.text
+
+    assert "“No Instagram”, but no Instagram account" in try_instagram()[1]
+    web.bare_pages = ["<b>Mine</b>"]
+    assert "<b>Mine" not in try_instagram()[1], "a Page's name is shown as text"
+    web.bare_pages = []
+    assert "shared no Page" in try_instagram()[1]
+    web.permissions_fail = True
+    assert "shared no Page" in try_instagram()[1]
+    web.permissions_fail, web.declined = False, ["business_management"]
+    q, text = try_instagram()
+    assert "did not give ClipForge these permissions: business_management." in text
     page = client.get(f"/api/accounts/callback?state={q['state']}&code=x")
     assert "expired or was not started here" in page.text, "a state is used once"
 

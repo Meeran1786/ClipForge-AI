@@ -16,7 +16,7 @@ const HOW: Record<SocialPlatform['id'], { needs: string; steps: string[]; portal
     keys: ['App ID', 'App secret'],
     steps: [
       'Create an app in Meta for Developers and add Facebook Login for Business and the Instagram API to it.',
-      'Allow instagram_basic, instagram_content_publish, pages_show_list and pages_read_engagement. For your own accounts the standard access is enough.',
+      'Allow instagram_basic, instagram_content_publish, pages_show_list, pages_read_engagement and business_management (needed when a business portfolio owns the Page). For your own accounts the standard access is enough.',
       'If Meta asks for a redirect address, use the one below. Then copy the App ID and App secret here.',
     ],
   },
