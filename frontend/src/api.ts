@@ -666,7 +666,7 @@ export interface CleanupStatus {
 }
 
 export interface SocialPlatform {
-  id: 'youtube' | 'instagram' | 'linkedin'
+  id: 'youtube' | 'instagram' | 'facebook' | 'linkedin'
   name: string
   redirect_uri: string
   ready: boolean

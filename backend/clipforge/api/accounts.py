@@ -23,7 +23,7 @@ from .youtube import PENDING_SECONDS, _page
 
 router = APIRouter(prefix="/api", tags=["accounts"])
 
-Platform = Literal["youtube", "instagram", "linkedin"]
+Platform = Literal["youtube", "instagram", "facebook", "linkedin"]
 _PENDING: dict[str, tuple[str, str, str, float]] = {}  # state -> (platform, code verifier, redirect uri, when)
 _LOCK = threading.Lock()
 
@@ -37,7 +37,7 @@ class PostRequest(BaseModel):
     account_ids: list[int] = Field(min_length=1, max_length=100)
     when: Literal["now", "slot", "at"]
     at: str | None = None  # with "at": the chosen time (ISO)
-    text: str = Field(default="", max_length=5000)  # for Instagram and LinkedIn
+    text: str = Field(default="", max_length=5000)  # for Instagram, Facebook and LinkedIn
     title: str  # the title the owner saw; must still be the Short's
     confirm: bool = False  # the owner's yes: these accounts, this text, this time, for everyone to see
     override: bool = False  # although a quality check failed

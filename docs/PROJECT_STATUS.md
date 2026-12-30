@@ -10,6 +10,13 @@ posted, with a prompt to download first. Both work by hand and automatically;
 automatic is off until turned on in Settings. **Open for the owner:** turn it on.
 Details: ROADMAP.md, "Freeing disk space".
 
+## 2026-12-30: Facebook Pages
+
+Linked accounts now include Facebook Pages, through the same Meta app as
+Instagram. Tested with stand-ins only. **Open for the owner:** publish the Meta
+app with the Page permission, connect Facebook, and check one post while signed
+out. Details: ROADMAP.md, "Linked accounts".
+
 ## 2026-12-29: Linked accounts
 
 The owner asked to post to many accounts without Buffer's limit of three. The

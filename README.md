@@ -332,7 +332,7 @@ part of the gameplay itself, so choose the position there.
 
 ## Linked accounts (Accounts page)
 
-Link any number of YouTube channels, Instagram accounts and LinkedIn profiles,
+Link any number of YouTube channels, Instagram accounts, Facebook Pages and LinkedIn profiles,
 then use "Post to accounts…" under a finished Short: choose the accounts, the
 text and a time (now, a chosen time, or each account's next free posting time)
 and confirm. There is no service in between, so no limit on accounts; the
@@ -346,10 +346,16 @@ platforms' own daily limits still apply.
   `instagram_content_publish`, `pages_show_list`, `pages_read_engagement` and
   `business_management` (without the last one, Facebook leaves out Pages owned
   by a business portfolio). One sign-in links every account you tick.
+- **Facebook Pages:** the same Meta app, with the use case "Manage everything on
+  your Page" and `pages_manage_posts`, `pages_show_list`,
+  `pages_read_engagement` and `business_management`. A sign-in of its own links
+  every Page you tick; personal profiles cannot be posted to. **Publish the
+  app:** what an app in development mode posts is visible only to people with a
+  role on it. Shorts up to 90 seconds go out as Reels, longer ones as Page videos.
 - **LinkedIn:** needs your own LinkedIn app with "Share on LinkedIn" and "Sign
   In with LinkedIn using OpenID Connect". Personal profiles; sign in again
   every 60 days.
-- Instagram and LinkedIn posts are sent by ClipForge itself, so this computer
+- Instagram, Facebook and LinkedIn posts are sent by ClipForge itself, so this computer
   has to be on with ClipForge running at that time. A post more than two hours
   late is marked missed and waits for you.
 - App keys and tokens stay in `data/accounts`, which is not in git.

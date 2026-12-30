@@ -101,7 +101,7 @@ export function PostPanel({ row }: { row: ShortRow }) {
         <span className="text-sm font-medium">Other accounts</span>
         {accounts.data.accounts.length === 0 ? (
           <span className="text-xs text-soft">
-            Link more channels, Instagram or LinkedIn in <Link className="text-accent hover:underline" to="/accounts">Accounts</Link>.
+            Link more channels, Instagram, Facebook Pages or LinkedIn in <Link className="text-accent hover:underline" to="/accounts">Accounts</Link>.
           </span>
         ) : row.review !== 'approved' ? (
           <span className="text-xs text-soft">Approve this Short to post it.</span>
@@ -136,7 +136,7 @@ export function PostPanel({ row }: { row: ShortRow }) {
           </div>
           {captioned && (
             <div>
-              <label className="label" htmlFor={`post-text-${row.id}`}>Text for Instagram and LinkedIn</label>
+              <label className="label" htmlFor={`post-text-${row.id}`}>Text for Instagram, Facebook and LinkedIn</label>
               <textarea id={`post-text-${row.id}`} className="input min-h-28 py-2 text-xs leading-relaxed" value={text}
                 onChange={(e) => { setConfirming(false); setDraft(e.target.value) }} />
               <p className="hint">{text.length} characters. Keep the credit lines. YouTube channels get the Short's own title and description.</p>

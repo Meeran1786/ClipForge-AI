@@ -20,6 +20,15 @@ const HOW: Record<SocialPlatform['id'], { needs: string; steps: string[]; portal
       'If Meta asks for a redirect address, use the one below. Then copy the App ID and App secret here.',
     ],
   },
+  facebook: {
+    needs: 'Facebook Pages you manage, not personal profiles. Uses the same Meta app as Instagram. One sign-in links every Page you tick.',
+    portal: 'https://developers.facebook.com/apps',
+    steps: [
+      'In your Meta app, add the use case “Manage everything on your Page” and allow pages_manage_posts, pages_show_list, pages_read_engagement and business_management.',
+      'Publish the app. While it is in development mode, only people with a role on the app can see what it posts.',
+      'Connect, and keep every business and Page ticked that Instagram uses too.',
+    ],
+  },
   linkedin: {
     needs: 'Personal profiles. LinkedIn asks you to sign in again every 60 days.',
     portal: 'https://www.linkedin.com/developers/apps',
@@ -94,14 +103,16 @@ function PlatformCard({ p, accounts, main }: { p: SocialPlatform; accounts: Link
       window.open(url, '_blank', 'noopener')
     },
   })
-  const showSetup = !!how.keys && (open || !p.ready)
+  const showSetup = how.steps.length > 0 && (open || !p.ready)
   return (
     <Section
       title={p.name}
       aside={
         <span className="flex gap-2">
-          {how.keys && p.ready && (
-            <button className="btn h-8 px-3" onClick={() => setOpen(!open)}>{open ? 'Close setup' : 'Change app keys'}</button>
+          {how.steps.length > 0 && p.ready && (
+            <button className="btn h-8 px-3" onClick={() => setOpen(!open)}>
+              {open ? 'Close setup' : how.keys ? 'Change app keys' : 'Setup steps'}
+            </button>
           )}
           <button className="btn btn-primary h-8 px-3" disabled={!p.ready || connect.isPending} onClick={() => connect.mutate()}>
             {accounts.length || main ? 'Add another' : 'Connect'}
@@ -115,6 +126,9 @@ function PlatformCard({ p, accounts, main }: { p: SocialPlatform; accounts: Link
           Add the Google Cloud client in <Link className="underline" to="/settings">Settings</Link> first.
         </p>
       )}
+      {p.id === 'facebook' && !p.ready && (
+        <p className="mt-2 text-xs text-accent">Add your Meta app's keys under Instagram first.</p>
+      )}
       {(accounts.length > 0 || main) && (
         <ul className="mt-2 divide-y divide-line">
           {main && (
@@ -127,24 +141,30 @@ function PlatformCard({ p, accounts, main }: { p: SocialPlatform; accounts: Link
           {accounts.map((a) => <Account key={a.id} a={a} />)}
         </ul>
       )}
-      {showSetup && how.keys && (
+      {showSetup && (
         <div className="mt-4 border-t border-line pt-4">
           <p className="mb-2 text-sm font-medium">One-time setup</p>
           <ol className="list-decimal space-y-1 pl-5 text-sm text-soft">
             {how.steps.map((s) => <li key={s}>{s}</li>)}
           </ol>
-          <p className="mt-3 text-xs text-soft">
-            Redirect address: <code className="select-all break-all text-ink">{p.redirect_uri}</code>
-          </p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <input aria-label={`${p.name} ${how.keys[0]}`} className="input min-w-0 flex-1" placeholder={how.keys[0]} value={id}
-              autoComplete="off" onChange={(e) => setId(e.target.value)} />
-            <input aria-label={`${p.name} ${how.keys[1]}`} className="input min-w-0 flex-1" placeholder={how.keys[1]} value={secret}
-              type="password" autoComplete="off" onChange={(e) => setSecret(e.target.value)} />
-            <button className="btn" disabled={!id.trim() || !secret.trim() || save.isPending} onClick={() => save.mutate()}>Save</button>
-            <a className="btn" href={how.portal} target="_blank" rel="noreferrer">Open {p.id === 'instagram' ? 'Meta' : 'LinkedIn'} apps</a>
-          </div>
-          <p className="hint mt-2">The keys stay on this computer, in ClipForge's data folder.</p>
+          {how.keys ? (
+            <>
+              <p className="mt-3 text-xs text-soft">
+                Redirect address: <code className="select-all break-all text-ink">{p.redirect_uri}</code>
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <input aria-label={`${p.name} ${how.keys[0]}`} className="input min-w-0 flex-1" placeholder={how.keys[0]} value={id}
+                  autoComplete="off" onChange={(e) => setId(e.target.value)} />
+                <input aria-label={`${p.name} ${how.keys[1]}`} className="input min-w-0 flex-1" placeholder={how.keys[1]} value={secret}
+                  type="password" autoComplete="off" onChange={(e) => setSecret(e.target.value)} />
+                <button className="btn" disabled={!id.trim() || !secret.trim() || save.isPending} onClick={() => save.mutate()}>Save</button>
+                <a className="btn" href={how.portal} target="_blank" rel="noreferrer">Open {p.id === 'instagram' ? 'Meta' : 'LinkedIn'} apps</a>
+              </div>
+              <p className="hint mt-2">The keys stay on this computer, in ClipForge's data folder.</p>
+            </>
+          ) : (
+            <a className="btn mt-3" href={how.portal} target="_blank" rel="noreferrer">Open Meta apps</a>
+          )}
         </div>
       )}
       {connect.isSuccess && <p className="mt-3 text-xs text-soft">The sign-in opened in a new tab. The account appears here when it is done.</p>}
@@ -175,7 +195,7 @@ export default function Accounts() {
         )}
         <Section title={`Waiting to go out (${waiting.length})`}>
           <p className="mb-2 text-xs text-soft">
-            Keep this computer on and ClipForge running at the time of an Instagram or LinkedIn post. YouTube holds its
+            Keep this computer on and ClipForge running at the time of an Instagram, Facebook or LinkedIn post. YouTube holds its
             own videos, so those go public either way.
           </p>
           {waiting.length === 0 ? (

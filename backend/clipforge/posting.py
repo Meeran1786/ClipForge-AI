@@ -5,8 +5,8 @@
   again since then is not sent: that is not the video the owner agreed to.
 * An additional YouTube channel gets the video straight away, private and with its publish time; YouTube makes it
   public then, even when this computer is off.
-* Instagram and LinkedIn have no such thing for apps: ClipForge sends the video when the time comes, so it has to
-  be running. A post more than LATE_HOURS late is marked missed and waits for the owner.
+* Instagram and LinkedIn have no such thing for apps, and Facebook Pages are treated the same: ClipForge sends the
+  video when the time comes, so it has to be running. A post more than LATE_HOURS late is marked missed and waits for the owner.
 * Sending happens in small steps that are saved, in a thread of its own, so a long render does not delay a post
   and a restart carries on. The step that makes a post public is never repeated when its outcome is unknown.
 """
@@ -44,8 +44,12 @@ LIVE = ("scheduled", "sending", "set", "posted")  # a Short goes to an account o
 # The platforms' limits for a video post, kept in one place because they change them.
 LIMITS = {
     "instagram": {"text": 2200, "hashtags": 30, "mentions": 20, "seconds": (3, 15 * 60), "bytes": 300_000_000},
+    # text: ClipForge's own limit; Facebook's is far higher
+    "facebook": {"text": 5000, "seconds": (3, 20 * 60), "bytes": 1_000_000_000},
     "linkedin": {"text": 3000, "seconds": (3, 30 * 60), "bytes": 500_000_000},
 }
+REEL_SECONDS = 90  # the longest video Facebook's Reels API takes; a longer one goes up as a Page video
+GRAPH_VIDEO = f"https://graph-video.facebook.com/{acc.META_VERSION}"  # Facebook's host for those uploads
 
 
 # ---- what may be posted ------------------------------------------------------------------------------
@@ -221,6 +225,94 @@ class _Send:
                 pass  # only the link is missing
         return True
 
+    # Facebook Page: the file, publishing it, then Facebook's processing
+
+    def facebook(self, http: httpx.Client) -> bool:
+        auth = {"Authorization": f"Bearer {self.token()}"}
+        page = self.account.external_id
+        if not self.done.get("video"):
+            # a dropped upload starts again with a new video; the old one was never published
+            if float(self.clip.final.get("duration") or 0) <= REEL_SECONDS:
+                self.keep(video=self._facebook_reel(http, auth, page), sent=utcnow().isoformat())
+            else:
+                video, session = self._facebook_long(http, auth, page)
+                self.keep(video=video, session=session, sent=utcnow().isoformat())
+        video = self.done["video"]
+        if not self.done.get("posting"):
+            self.keep(posting=True)  # from here on it is never asked for a second time, only looked at
+            words = {"upload_phase": "finish", "title": self.post.title[:255], "description": self.post.text}
+            try:
+                if self.done.get("session"):
+                    resp = http.post(f"{GRAPH_VIDEO}/{page}/videos", headers=auth, data={
+                        **words, "upload_session_id": self.done["session"], "published": "true"})
+                else:
+                    resp = http.post(f"{META_API}/{page}/video_reels", headers=auth, data={
+                        **words, "video_id": video, "video_state": "PUBLISHED"})
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                self.keep(posting=False)  # it never left this computer
+                raise
+            except httpx.HTTPError:
+                return False  # the answer was lost: the video's status says whether it is out
+            if resp.status_code < 500:
+                try:
+                    meta_json(resp, "Facebook")
+                except AccountError:
+                    self.keep(posting=False)
+                    raise
+        data = meta_json(http.get(f"{META_API}/{video}", params={"fields": "status,permalink_url"}, headers=auth),
+                         "Facebook")
+        state = data.get("status") or {}
+        phases = [state.get(f"{p}_phase") or {} for p in ("uploading", "processing", "publishing")]
+        if state.get("video_status") in ("error", "expired") or any(p.get("status") == "error" for p in phases):
+            raise Refused(f"Facebook could not use the video: {_facebook_error(phases)}")
+        if phases[2].get("status") != "complete":
+            problem = _facebook_error(phases, "")
+            if problem:
+                raise Refused(f"Facebook could not use the video: {problem}")
+            if self._waited_too_long():
+                raise Unknown
+            return False
+        self.post.external_id, self.post.state = video, "posted"
+        link = data.get("permalink_url") or ""
+        self.post.url = f"https://www.facebook.com{link}" if link.startswith("/") else link or None
+        return True
+
+    def _facebook_reel(self, http: httpx.Client, auth: dict[str, str], page: str) -> str:
+        made = meta_json(http.post(f"{META_API}/{page}/video_reels", headers=auth, data={"upload_phase": "start"}),
+                         "Facebook")
+        url = made.get("upload_url") or f"https://rupload.facebook.com/video-upload/{acc.META_VERSION}/{made['video_id']}"
+        if httpx.URL(url).host != "rupload.facebook.com" or httpx.URL(url).scheme != "https":
+            raise Refused("Facebook gave an upload address that is not its own; nothing was sent.")
+        with self.file.open("rb") as fh:
+            resp = http.post(url, content=fh, headers={
+                "Authorization": f"OAuth {self.token()}", "offset": "0", "file_size": str(self.file.stat().st_size),
+                "Content-Type": "application/octet-stream"})
+        answer = acc._json(resp)
+        if not answer.get("success"):
+            debug = answer.get("debug_info") or {}
+            text = f"Facebook did not take the video: {debug.get('message') or f'HTTP {resp.status_code}'}"
+            raise Refused(text) if debug and not debug.get("retriable") else AccountError(text)
+        return str(made["video_id"])
+
+    def _facebook_long(self, http: httpx.Client, auth: dict[str, str], page: str) -> tuple[str, str]:
+        """A video over REEL_SECONDS, sent in the parts Facebook asks for."""
+        url = f"{GRAPH_VIDEO}/{page}/videos"
+        made = meta_json(http.post(url, headers=auth, data={
+            "upload_phase": "start", "file_size": str(self.file.stat().st_size)}), "Facebook")
+        session, start, end = str(made["upload_session_id"]), int(made["start_offset"]), int(made["end_offset"])
+        with self.file.open("rb") as fh:
+            while start < end:
+                fh.seek(start)
+                part = meta_json(http.post(url, headers=auth, data={
+                    "upload_phase": "transfer", "upload_session_id": session, "start_offset": str(start)},
+                    files={"video_file_chunk": ("video.mp4", fh.read(end - start), "application/octet-stream")}),
+                    "Facebook")
+                after = int(part["start_offset"])
+                if after <= start:
+                    raise AccountError("Facebook did not take a part of the video.")
+                start, end = after, int(part["end_offset"])
+        return str(made["video_id"]), session
+
     # LinkedIn: the file in parts, LinkedIn's processing, then the post
 
     def linkedin(self, http: httpx.Client) -> bool:
@@ -279,6 +371,15 @@ class _Send:
             self.post.url = f"https://www.linkedin.com/feed/update/{self.post.external_id}/"
         self.post.state = "posted"
         return True
+
+
+def _facebook_error(phases: list[dict[str, Any]], otherwise: str = "it gave no reason") -> str:
+    for phase in phases:
+        errors = phase.get("errors") or phase.get("error") or []
+        for err in errors if isinstance(errors, list) else [errors]:
+            if isinstance(err, dict) and err.get("message"):
+                return str(err["message"])
+    return otherwise
 
 
 def linkedin_text(text: str) -> str:
