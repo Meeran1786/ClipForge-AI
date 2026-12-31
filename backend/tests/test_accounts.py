@@ -42,6 +42,7 @@ class FakePlatforms:
         self.li_posts: list[dict] = []
         self.li_drops = False
         self.busy = 0  # this many requests answer 503 first
+        self.ig_upload_errors: list[str] = []  # Instagram's answers to the next uploads, all marked final
         self.expired = False
         self.tasks: list[str] | None = None  # what the owner may do on each Page
         self.fb_starts: list[str] = []
@@ -168,6 +169,9 @@ class FakePlatforms:
         if host == "rupload.facebook.com":
             self.ig_file = request.read()
             assert request.headers["offset"] == "0" and int(request.headers["file_size"]) == len(self.ig_file)
+            if self.ig_upload_errors:
+                return httpx.Response(400, json={"debug_info": {
+                    "retriable": False, "type": "ProcessingFailedError", "message": self.ig_upload_errors.pop(0)}})
             return httpx.Response(200, json={"success": True})
         if path == "/oauth/v2/accessToken":
             return httpx.Response(200, json={"access_token": f"li-{self.person[0]}", "expires_in": 5184000,
@@ -466,6 +470,69 @@ def test_a_busy_platform_is_tried_again_and_then_given_up(client, web, short):
     assert tick(client) == 0, "not straight away"
     tick(client, minutes=2)
     assert posts(client)[0]["state"] == "posted" and posts(client)[0]["note"] is None
+
+
+SLOW = "Request processing failed"
+
+
+def test_an_upload_instagram_was_too_slow_for_is_sent_again_in_a_new_container(client, web, short, monkeypatch):
+    monkeypatch.setattr(posting, "IG_SLOW_SECONDS", 0)
+    link(client, "instagram")
+    ask(client, short, ids(client, "instagram")[:1])
+    web.ig_upload_errors, web.ig_status = [SLOW] * 2, "IN_PROGRESS"
+    tick(client)
+    assert posts(client)[0]["state"] == "sending" and "Trying again" in posts(client)[0]["note"]
+    assert tick(client) == 0, "not straight away"
+    tick(client, minutes=2)
+    web.ig_status = "FINISHED"
+    assert posts(client)[0]["state"] == "sending" and web.published == []
+    tick(client, minutes=5)
+    assert posts(client)[0]["state"] == "posted" and posts(client)[0]["note"] is None
+    assert len(web.containers) == 3 and web.published == ["c3"], "only the container that got the file is published, once"
+
+
+def test_a_slow_upload_that_finishes_after_all_is_published_and_not_sent_again(client, web, short):
+    link(client, "instagram")
+    ask(client, short, ids(client, "instagram")[:1])
+    web.ig_upload_errors, web.ig_status = [SLOW], "IN_PROGRESS"
+    tick(client)
+    assert posts(client)[0]["state"] == "sending" and web.published == []
+    web.ig_status = "FINISHED"
+    tick(client)
+    assert posts(client)[0]["state"] == "posted" and len(web.containers) == 1 and web.published == ["c1"]
+
+
+def test_a_slow_upload_whose_publishing_answer_was_lost_is_not_posted_twice(client, web, short, monkeypatch):
+    monkeypatch.setattr(posting, "IG_SLOW_SECONDS", 0)
+    link(client, "instagram")
+    ask(client, short, ids(client, "instagram")[:1])
+    web.ig_upload_errors, web.publish_drops = [SLOW], True
+    tick(client)
+    web.publish_drops = False
+    tick(client, minutes=5)
+    assert posts(client)[0]["state"] == "posted" and len(web.containers) == 1 and web.published == ["c1"]
+
+
+def test_an_upload_that_stays_too_slow_is_given_up_in_the_end(client, web, short, monkeypatch):
+    monkeypatch.setattr(posting, "IG_SLOW_SECONDS", 0)
+    link(client, "instagram")
+    ask(client, short, ids(client, "instagram")[:1])
+    tries = len(posting.IG_RETRY_MINUTES) + 1
+    web.ig_upload_errors, web.ig_status = [SLOW] * (tries + 5), "IN_PROGRESS"
+    for n in range(tries + 3):
+        tick(client, hours=n)
+    [p] = posts(client)
+    assert p["state"] == "failed" and f"Given up after {tries} tries" in p["note"]
+    assert len(web.containers) == tries and web.published == []
+
+
+def test_an_upload_instagram_really_refuses_is_not_tried_again(client, web, short):
+    link(client, "instagram")
+    ask(client, short, ids(client, "instagram")[:1])
+    web.ig_upload_errors = ["Unsupported video"]
+    tick(client)
+    assert posts(client)[0]["state"] == "failed" and "Unsupported video" in posts(client)[0]["note"]
+    assert tick(client, hours=1) == 0 and len(web.containers) == 1
 
 
 def test_an_ended_sign_in_is_said_on_the_account_and_connecting_again_repairs_it(client, web, short):

@@ -39,6 +39,11 @@ LINKEDIN_VERSION = "202611"
 
 LATE_HOURS = 2
 RETRY_MINUTES = (1, 2, 5, 10)  # after a dropped connection or a busy platform; then it is given up
+# Instagram answers this, and calls it final, when it needs more than about 30 seconds for a file (measured 2026-12-31:
+# 14 of 19 uploads). The same file goes through on another try, and some of these uploads finish after all.
+IG_SLOW = "request processing failed"
+IG_SLOW_SECONDS = 60  # how long such an upload may still finish before the file is sent again
+IG_RETRY_MINUTES = (1, 1, 2, 3, 5, 5, 10, 10, 15, 15, 30, 30)  # so Instagram gets more tries: about two hours of them
 PROCESSING_MINUTES = 30  # how long a platform may take over a video it has received
 LIVE = ("scheduled", "sending", "set", "posted")  # a Short goes to an account once
 
@@ -245,20 +250,30 @@ class _Send:
             answer = acc._json(resp)
             if not answer.get("success"):
                 debug = answer.get("debug_info") or {}
-                self.keep(container=None)  # start again with a new one
                 text = debug.get("message") or f"HTTP {resp.status_code}"
-                if debug and not debug.get("retriable"):
-                    raise Refused(f"Instagram did not take the video: {text}")
-                raise AccountError(f"Instagram did not take the video: {text}")
+                slow = IG_SLOW in text.lower()
+                if not slow:
+                    self.keep(container=None)  # start again with a new one
+                    if debug and not debug.get("retriable"):
+                        raise Refused(f"Instagram did not take the video: {text}")
+                    raise AccountError(f"Instagram did not take the video: {text}")
+                self.keep(slow=True)
             self.keep(sent=utcnow().isoformat())
         state = meta_json(http.get(f"{META_API}/{container}", params={"fields": "status_code,status"}, headers=auth))
         code = state.get("status_code")
+        if self.done.get("slow") and code not in ("FINISHED", "PUBLISHED"):
+            if code == "IN_PROGRESS" and utcnow() < datetime.fromisoformat(self.done["sent"]) + timedelta(seconds=IG_SLOW_SECONDS):
+                return False
+            self.keep(container=None, sent=None, slow=None)  # never published, so a new one cannot make a second post
+            raise AccountError("Instagram took too long over the video.")
         if code in ("ERROR", "EXPIRED"):
             raise Refused(f"Instagram could not use the video: {state.get('status') or code}")
         if code not in ("FINISHED", "PUBLISHED"):
             if self._waited_too_long():
                 raise Refused(f"Instagram was still working on the video after {PROCESSING_MINUTES} minutes.")
             return False
+        if self.done.get("slow"):
+            self.keep(slow=None)  # it finished: from here on it is never replaced
         if code == "FINISHED":  # a container can be published once, so asking again after a dropped answer is safe
             media = meta_json(http.post(f"{account}/media_publish", headers=auth, data={"creation_id": container}))
             self.post.external_id = media["id"]
@@ -528,11 +543,12 @@ def _send(settings, s, post: SocialPost, now: datetime) -> None:
         _fail(post, str(exc))
     except (AccountError, yt.YouTubeError, httpx.HTTPError) as exc:
         post.attempts = (post.attempts or 0) + 1
-        if post.attempts > len(RETRY_MINUTES):
+        waits = IG_RETRY_MINUTES if post.platform == "instagram" else RETRY_MINUTES
+        if post.attempts > len(waits):
             _fail(post, f"Given up after {post.attempts} tries: {exc}")
         else:
             post.note = f"Trying again: {exc}"[:500]
-            post.try_after = now + timedelta(minutes=RETRY_MINUTES[post.attempts - 1])
+            post.try_after = now + timedelta(minutes=waits[post.attempts - 1])
 
 
 def tick(settings, session_factory, bus=None, now: datetime | None = None) -> int:
