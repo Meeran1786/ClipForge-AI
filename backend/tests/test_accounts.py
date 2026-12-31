@@ -472,25 +472,53 @@ def test_a_busy_platform_is_tried_again_and_then_given_up(client, web, short):
     assert posts(client)[0]["state"] == "posted" and posts(client)[0]["note"] is None
 
 
-def test_instagrams_passing_upload_failure_is_tried_again_with_a_new_container(client, web, short):
+SLOW = "Request processing failed"
+
+
+def test_an_upload_instagram_was_too_slow_for_is_sent_again_in_a_new_container(client, web, short, monkeypatch):
+    monkeypatch.setattr(posting, "IG_SLOW_SECONDS", 0)
     link(client, "instagram")
     ask(client, short, ids(client, "instagram")[:1])
-    web.ig_upload_errors = ["Request processing failed"] * 2
+    web.ig_upload_errors, web.ig_status = [SLOW] * 2, "IN_PROGRESS"
     tick(client)
     assert posts(client)[0]["state"] == "sending" and "Trying again" in posts(client)[0]["note"]
     assert tick(client) == 0, "not straight away"
     tick(client, minutes=2)
+    web.ig_status = "FINISHED"
     assert posts(client)[0]["state"] == "sending" and web.published == []
     tick(client, minutes=5)
     assert posts(client)[0]["state"] == "posted" and posts(client)[0]["note"] is None
     assert len(web.containers) == 3 and web.published == ["c3"], "only the container that got the file is published, once"
 
 
-def test_instagrams_upload_failure_is_given_up_in_the_end(client, web, short):
+def test_a_slow_upload_that_finishes_after_all_is_published_and_not_sent_again(client, web, short):
     link(client, "instagram")
     ask(client, short, ids(client, "instagram")[:1])
-    tries = len(posting.RETRY_MINUTES) + 1
-    web.ig_upload_errors = ["Request processing failed"] * (tries + 5)
+    web.ig_upload_errors, web.ig_status = [SLOW], "IN_PROGRESS"
+    tick(client)
+    assert posts(client)[0]["state"] == "sending" and web.published == []
+    web.ig_status = "FINISHED"
+    tick(client)
+    assert posts(client)[0]["state"] == "posted" and len(web.containers) == 1 and web.published == ["c1"]
+
+
+def test_a_slow_upload_whose_publishing_answer_was_lost_is_not_posted_twice(client, web, short, monkeypatch):
+    monkeypatch.setattr(posting, "IG_SLOW_SECONDS", 0)
+    link(client, "instagram")
+    ask(client, short, ids(client, "instagram")[:1])
+    web.ig_upload_errors, web.publish_drops = [SLOW], True
+    tick(client)
+    web.publish_drops = False
+    tick(client, minutes=5)
+    assert posts(client)[0]["state"] == "posted" and len(web.containers) == 1 and web.published == ["c1"]
+
+
+def test_an_upload_that_stays_too_slow_is_given_up_in_the_end(client, web, short, monkeypatch):
+    monkeypatch.setattr(posting, "IG_SLOW_SECONDS", 0)
+    link(client, "instagram")
+    ask(client, short, ids(client, "instagram")[:1])
+    tries = len(posting.IG_RETRY_MINUTES) + 1
+    web.ig_upload_errors, web.ig_status = [SLOW] * (tries + 5), "IN_PROGRESS"
     for n in range(tries + 3):
         tick(client, hours=n)
     [p] = posts(client)
